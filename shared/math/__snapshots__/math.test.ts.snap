@@ -1,0 +1,17 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`random known values never change, or every shared planet would change with them 1`] = `
+[
+  2012289711,
+  1316901674,
+  2436534636,
+]
+`;
+
+exports[`random known values never change, or every shared planet would change with them 2`] = `
+[
+  0.45540769933722913,
+  0.30849614599719644,
+  0.6611574492417276,
+]
+`;
