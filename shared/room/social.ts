@@ -60,17 +60,17 @@ export class Social {
     const now = this.room.now();
     if (now < from.mutedUntil) {
       const minutes = Math.ceil((from.mutedUntil - now) / 60_000);
-      from.tell({ t: "notice", text: `You can't chat for another ${minutes} min, because several people reported you.` });
+      from.tell({ t: "notice", text: `You can’t chat for another ${minutes} min, because several people reported you.` });
       return;
     }
     const checked = checkChat(raw);
     if (!checked.ok) return;
     if (!from.repeats.allow(checked.text, now)) {
-      from.tell({ t: "notice", text: "You've already said that." });
+      from.tell({ t: "notice", text: "You’ve already said that." });
       return;
     }
     if (!from.chatLimit.allow(now)) {
-      from.tell({ t: "notice", text: "You're sending messages too fast. Wait a few seconds." });
+      from.tell({ t: "notice", text: "You’re sending messages too fast. Wait a few seconds." });
       return;
     }
     this.chat.push({ time: now, name: from.name, token: from.token, text: checked.text });
@@ -130,7 +130,7 @@ export class Social {
     }
     if (from.dead || target.dead || from.body.hopDuration > 0 || target.body.hopDuration > 0) return;
     if (distanceSq(from.body.position, target.body.position) > (ACTION_REACH * 2) ** 2) {
-      from.tell({ t: "notice", text: `${target.name} said yes, but you're too far apart.` });
+      from.tell({ t: "notice", text: `${target.name} said yes, but you’re too far apart.` });
       return;
     }
     this.bringTogether(from, target, PAIR_GAP[action.id] ?? 1);
@@ -212,7 +212,7 @@ export class Social {
     if (this.apart(from, target)) return;
     if (room.spec.recipe.law === "warzone") return;
     if (isExposed(room.world, room.clock, from.up)) {
-      from.tell({ t: "notice", text: "You can't fly to people from the dark. Get back to the light first." });
+      from.tell({ t: "notice", text: "You can’t fly to people from the dark. Get back to the light first." });
       return;
     }
     if (!from.hopLimit.allow(room.now())) return;
@@ -245,7 +245,7 @@ export class Social {
     const now = room.now();
     if (!target || target === from) return;
     if (!from.reportLimit.allow(now)) {
-      from.tell({ t: "notice", text: "You've sent several reports already. We'll look at those first." });
+      from.tell({ t: "notice", text: "You’ve sent several reports already. We’ll look at those first." });
       return;
     }
     this.onReport({
@@ -255,7 +255,7 @@ export class Social {
       chat: this.chat.slice(-25),
     });
     this.block(from, targetId, true);
-    from.tell({ t: "notice", text: `Reported. You won't see ${target.name}'s messages any more.` });
+    from.tell({ t: "notice", text: `Reported. You won’t see ${target.name}’s messages any more.` });
 
     // Several different people reporting someone quiets them until a person can look.
     const recent = (this.reports.get(target.token) ?? []).filter((r) => now - r.time < REPORT_WINDOW_MS && r.by !== from.token);

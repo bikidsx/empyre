@@ -731,7 +731,7 @@ export class Game {
 
     if (clock.bloodMoon && !this.bloodMoon && this.session) {
       this.sound.play("blood-moon");
-      if (this.spec.recipe.law === "wild") this.news("The Blood Moon is up. Daylight won't protect you until dawn.");
+      if (this.spec.recipe.law === "wild") this.news("The Blood Moon is up. Daylight won’t protect you until dawn.");
     }
     this.bloodMoon = clock.bloodMoon;
 

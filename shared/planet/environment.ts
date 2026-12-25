@@ -122,11 +122,11 @@ export function deriveEnvironment(recipe: Recipe): Environment {
   add(steamAtNoon, "noon-steam", "The sea boils off into thick steam around noon.");
   add(canGlide, "gliding", "Hold jump to ride the wind.");
   add(hardFalls, "hard-falls", "Falls hurt, and rockets drop short.");
-  add(dials.liquid === "lava" && dials.day === "endless-night", "lava-light", "Lava is the only light. Stand near it and you're seen.");
+  add(dials.liquid === "lava" && dials.day === "endless-night", "lava-light", "Lava is the only light. Stand near it and you’re seen.");
   add(dials.liquid === "slime" && lowGravity, "trampolines", "Every pool is a trampoline.");
   add(dials.liquid === "slime" && !lowGravity, "slime-bounce", "Slime bounces you back out.");
   add(lightningHuntsHighest, "tall-target", "Lightning strikes whoever stands highest.");
-  add(!hasAir, "silence", "No air, so there's no weather and barely any sound.");
+  add(!hasAir, "silence", "No air, so there’s no weather and barely any sound.");
   add(dials.sun === "black-hole", "gravity-pulse", "Gravity cuts out for 10 seconds every noon.");
   add(plantsCleanAir, "jungle-air", "Shields only recharge near jungle plants.");
   add(dials.air === "toxic" && !plantsCleanAir, "toxic-air", "Toxic air stops shields recharging.");

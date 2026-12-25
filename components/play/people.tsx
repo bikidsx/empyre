@@ -6,7 +6,7 @@ import type { Game } from "@/game/client/game";
 import type { ReportReason } from "@/shared/net/messages";
 import { PAIR_ACTIONS, SOLO_ACTIONS } from "@/shared/sim/actions";
 
-const CARD = "pointer-events-auto absolute inset-x-0 bottom-0 max-h-[80dvh] animate-rise overflow-y-auto overscroll-contain rounded-t-[1.75rem] scheme-light bg-paper p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-ink sm:inset-x-auto sm:top-1/2 sm:right-8 sm:bottom-auto sm:w-96 sm:-translate-y-1/2 sm:rounded-[1.75rem]";
+const CARD = "pointer-events-auto absolute inset-x-0 bottom-0 max-h-[80dvh] animate-rise overflow-y-auto overscroll-contain rounded-t-[1.75rem] scheme-light bg-paper p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-ink wide:inset-x-auto wide:top-1/2 wide:right-8 wide:bottom-auto wide:w-96 wide:-translate-y-1/2 wide:rounded-[1.75rem]";
 
 const REASONS: Record<ReportReason, string> = {
   harassment: "Harassing or threatening me", sexual: "Unwanted sexual messages", minor: "They seem to be under 18",

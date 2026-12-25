@@ -110,7 +110,7 @@ export class Session {
     }
     const next = this.status.is === "playing" || this.status.is === "orbit" ? 0 : attempt;
     if (next >= RETRY_MS.length) {
-      this.setStatus({ is: "ended", code: "lost", text: "We couldn't reach the planet. Check your connection and try again." });
+      this.setStatus({ is: "ended", code: "lost", text: "We couldn’t reach the planet. Check your connection and try again." });
       return;
     }
     this.setStatus({ is: "reconnecting", attempt: next + 1 });

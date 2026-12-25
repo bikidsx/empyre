@@ -25,7 +25,7 @@ export const DEATHMATCH_CAPACITY = 16;
 
 const LAW_PITCH: Record<Law, string> = {
   haven: "No weapons here. Talk, dance, explore.",
-  wild: "Daylight protects you. The dark side doesn't.",
+  wild: "Daylight protects you. The dark side doesn’t.",
   warzone: "First to 25 kills.",
 };
 

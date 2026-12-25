@@ -169,3 +169,7 @@ next-env.d.ts
 
 # Game server reports
 /data/
+
+# Static practice build
+/preview/
+/.preview-entry.tsx

@@ -47,7 +47,7 @@ export function startServer(config: Config): GameServer {
       const allowed = config.origins.length === 0 || (origin !== null && config.origins.includes(origin));
 
       if (url.pathname === "/play") {
-        if (!allowed) return new Response("This site isn't allowed to connect.", { status: 403 });
+        if (!allowed) return new Response("This site isn’t allowed to connect.", { status: 403 });
         const address = addressOf(request, bun, config);
         if ((perAddress.get(address) ?? 0) >= config.maxPerAddress) {
           return new Response("Too many connections from this address.", { status: 429 });
@@ -97,7 +97,7 @@ export function startServer(config: Config): GameServer {
           if (message?.t !== "join") return;
           visitor.room = galaxy.visit(message.planet);
           if (!visitor.room) {
-            visitor.link.send(JSON.stringify({ t: "error", code: "planet", text: "We can't find that planet. Check the link." }));
+            visitor.link.send(JSON.stringify({ t: "error", code: "planet", text: "We can’t find that planet. Check the link." }));
             socket.close(4004, "planet");
             return;
           }
@@ -150,7 +150,7 @@ async function saveReport(file: string, report: Report): Promise<void> {
   try {
     await appendFile(file, `${JSON.stringify(report)}\n`);
   } catch (error) {
-    console.error("Couldn't save a report:", error);
+    console.error("Couldn’t save a report:", error);
   }
 }
 

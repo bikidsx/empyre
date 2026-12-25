@@ -217,7 +217,7 @@ describe("staying safe", () => {
     const newcomer = t.land("Ed");
     t.say(ada.link, { t: "chat", text: "anyone there" });
     expect(newcomer.link.last("chat")).toBeUndefined();
-    expect(ada.link.last("notice")?.text).toContain("can't chat");
+    expect(ada.link.last("notice")?.text).toContain("can’t chat");
   });
 
   test("nobody's private token is ever sent to anyone", () => {

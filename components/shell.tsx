@@ -7,6 +7,7 @@ import { customPlanet, OFFICIAL_PLANETS, resolvePlanet, type PlanetSpec } from "
 import { randomRecipe } from "@/shared/planet/recipe";
 import { checkName } from "@/shared/room/names";
 import { Character, Galaxy, Mixer, Title } from "./menus";
+import { showPath } from "./navigation";
 import { Play } from "./play/play";
 import { DEFAULT_SETTINGS, loadSaved, store, type Saved } from "./profile";
 import { fetchCounts, serverUrl, type PlanetCount } from "./server";
@@ -104,14 +105,12 @@ export function Shell({ start }: { start: string | null }) {
   const land = (practise: boolean) => {
     if (!game || !saved) return;
     game.wakeSound();
-    const path = `/p/${spec.id}`;
-    if (location.pathname === path && screen === "play") history.replaceState(null, "", path);
-    else history.pushState(null, "", path);
+    showPath(`/p/${spec.id}`, screen === "play");
     game.land(spec, { name: saved.name.trim(), look: saved.look, token: saved.token }, practise ? null : serverUrl());
   };
   const leave = () => {
     game?.leave(OFFICIAL_PLANETS.some((p) => p.id === spec.id) ? "galaxy" : "mixer");
-    history.pushState(null, "", "/");
+    showPath("/");
   };
   const changeSettings = (settings: GameSettings) => {
     update({ settings });

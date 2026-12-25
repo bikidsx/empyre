@@ -1,5 +1,13 @@
 @import "tailwindcss";
 
+/*
+ * Menus sit beside the planet when the screen is wider than it is tall, and
+ * under it otherwise. Must match the shots in game/client/director.ts.
+ */
+@custom-variant wide (@media (min-width: 40rem) and (min-aspect-ratio: 1/1));
+/* A phone held sideways. */
+@custom-variant short (@media (max-height: 30rem));
+
 @theme {
   /* Taken from the letters on First Light: painted cream, vermilion sides, warm bulbs. */
   --color-paper: #f6ecd9;

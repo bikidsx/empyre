@@ -115,8 +115,8 @@ export function Arrival({ game, onRetry, onPractise, onLeave }: { game: Game; on
     ended: { title: status.is === "ended" ? ENDINGS[status.code] : "", body: status.is === "ended" ? status.text : "" },
   }[status.is];
   return (
-    <div className="pointer-events-auto absolute inset-0 flex flex-col justify-end p-6 pb-[max(2rem,env(safe-area-inset-bottom))] sm:justify-center sm:p-14">
-      <h1 className="poster animate-rise text-[clamp(2.75rem,12vw,7rem)] sm:max-w-[6ch]">{text.title}</h1>
+    <div className="pointer-events-auto absolute inset-0 flex flex-col justify-end p-6 pb-[max(2rem,env(safe-area-inset-bottom))] wide:justify-center wide:p-14">
+      <h1 className="poster animate-rise text-[clamp(2.75rem,12vw,7rem)] wide:max-w-[6ch]">{text.title}</h1>
       <p role="status" className="mt-3 max-w-sm text-lg text-paper/80">{text.body}</p>
       <div className="mt-6 flex flex-wrap gap-3">
         {status.is === "ended" && (status.code === "version"

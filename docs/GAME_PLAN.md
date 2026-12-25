@@ -6,6 +6,8 @@ Empyre is a 3D social war game that runs in the browser. You live on small round
 
 All balance numbers here are starting points. We tune them once people play.
 
+> **Where we are:** phases 0 to 2 are built as version 1, plus all 12 Mixer dials, shareable planets and all six guns from phase 3 and beyond. What version 1 still has to prove is in [section 16](#16-build-order). Parts that aren't built yet are marked *later*.
+
 ## 1. The rules we don't break
 
 1. **50 people per planet, never more.**
@@ -45,17 +47,18 @@ People drop below the horizon as they walk away. High ground matters: from a 10 
 
 ### The 50 limit
 
-- 48 places are open to anyone. Two are held for the owner and wardens.
+- 50 places, open to anyone. *Later:* two are held for the owner and wardens.
 - When a planet is full, you wait **in orbit**. You can watch the planet, chat with others in orbit, and drop in when a place opens.
 - People in orbit don't count towards the 50, because they get a lighter, slower feed.
-- Public hub planets open extra copies when full. Player-owned planets never do, so a full planet means something.
+- *Later:* public hub planets open extra copies when full. Player-owned planets never do, so a full planet means something.
+- If you're away for 3 minutes on a full planet, your place goes to the next person. When nobody is waiting, you can rest for 15.
 
 ### Three law levels
 
 | Law | Weapons |
 |---|---|
 | **Haven** | None. Chat, games, weddings, shops. New players start here. |
-| **Wild** | Duels by agreement in daylight. Open fighting in the dark. |
+| **Wild** | Open fighting in the dark. Daylight protects you, and so does the lit town square. Both people must be in the dark, so nobody can snipe from the safety of the sun. *Later:* duels by agreement in daylight. |
 | **Warzone** | Always on. |
 
 The law level shows on the galaxy map and again before you land.
@@ -75,11 +78,11 @@ The sun is real and planets are round, so **half of every planet is always in th
 | **Day** | Long sight lines. Wild planets are peaceful. |
 | **Dusk** | Lamps come on and a warning horn sounds on Wild planets |
 | **Night** | Colder. Wild planets turn violent. The night market opens and glowing plants give away footsteps. |
-| **Blood Moon** | Every 7th night (2 h 48 min on a normal day). Double loot on Wild planets. |
+| **Blood Moon** | Every 7th night (2 h 48 min on a normal day). On Wild planets, daylight stops protecting anyone until dawn. *Later:* double loot. |
 
 ## 5. The Mixer: environment variables
 
-Each planet is made from 12 dials and a random seed. Owners turn the dials and the planet rebuilds in front of them.
+Each planet is made from 12 dials and a random seed. In the Mixer they're written as one sentence. Tap a word to change it, and the planet rebuilds behind the words. The whole planet fits in a 12-character code, so every mix has its own link.
 
 | Dial | Options |
 |---|---|
@@ -130,13 +133,13 @@ You have 100 health and 50 shield. When you die you burst into stardust and come
 
 **The Comet is our signature gun.** Its rocket flies at the planet's orbit speed. On a standard planet with normal gravity that's about 25 m/s, so a miss circles the world and comes back in about 15 seconds. It can hit your enemy from behind, or you.
 
-**Gadgets:**
+**Gadgets** *(later)*:
 - **Frostbite:** freezes liquid into a bridge
 - **Grapple:** pulls you to high ground
 - **Gravity Well:** drags people together
 - **Bat:** sends people flying on low gravity
 
-You carry two guns and one gadget. Every weapon is unlocked by playing. Skins change only the look.
+You carry two guns, and later one gadget. In version 1 you start with a Sidearm and pick the rest up from the ground. *Later:* every weapon is unlocked by playing, and skins change only the look.
 
 ## 7. Deathmatch and arena modes
 
@@ -247,7 +250,8 @@ Galaxy's reviews complain about harassment, scams and adults pressuring minors. 
 | Graphics | WebGL2 first, WebGPU as an upgrade | WebGPU is still missing in Firefox on Android |
 | Game server | Bun, always on, separate from the website | Planets need a process that stays alive |
 | Network | WebSockets first, WebTransport later if fights need it | WebSockets are simpler, and current major browsers support both |
-| Data | Postgres, plus Redis for who is online | Standard and reliable |
+| Timing | 40 simulation steps a second. Updates go out 20 times a second in fights and 10 elsewhere | Shots are judged by what the shooter saw, up to 0.3 s ago |
+| Data | *Later:* Postgres, plus Redis for who is online | Version 1 has no accounts, so it needs no database |
 | Shared code | Movement, guns, dials and time in one package | Browser and server follow the same rules |
 
 ### Why it can be fast
@@ -269,6 +273,20 @@ The browser and server must build identical terrain, so the generator sticks to 
 | Browser memory | 300 MB |
 | Server work per planet update | 5 ms |
 
+### What version 1 measures
+
+Taken on a test machine with 50 people on one planet. Frame rate isn't listed, because that machine has no graphics card. It has to be measured on real phones.
+
+| | Limit | Measured |
+|---|---|---|
+| Download before you can walk | 5 MB | 0.5 MB |
+| Draw calls | 100 | 27 to 41 |
+| Our own code per frame | – | about 1.4 ms |
+| Script memory | 300 MB for the whole tab | 18 to 31 MB, not counting graphics memory |
+| Server work per step | 5 ms | about 0.7 ms, 2.5 ms at worst |
+| Download while hanging out | 48 kbit/s | about 45 |
+| Download in a fight | 96 kbit/s | about 91 |
+
 ### Controls
 The camera is third-person. Phones use two thumbs with light aim assist. Ranked matches keep touch players and mouse players apart.
 
@@ -276,11 +294,13 @@ The camera is third-person. Phones use two thumbs with light aim assist. Ranked 
 
 Each phase must pass its test before the next one starts.
 
+**Phases 0 to 2 are built, but none of their tests has been passed yet, because all three need real people and real phones.** That comes before phase 3.
+
 | Phase | We build | It passes when |
 |---|---|---|
-| **0. Feel** | One planet, walking all the way round, day and night, 4 dials, 49 bots | It meets the speed targets on a real phone and running around is fun with nothing else to do |
-| **1. Together** | Real players, chat bubbles, actions, guests, block and report | 50 people share a planet smoothly |
-| **2. Guns** | 3 weapons including the Comet, free-for-all | People ask for another round |
+| **0. Feel** (built) | One planet, walking all the way round, day and night, 4 dials, 49 bots | It meets the speed targets on a real phone and running around is fun with nothing else to do |
+| **1. Together** (built) | Real players, chat bubbles, actions, guests, block and report | 50 people share a planet smoothly |
+| **2. Guns** (built) | 3 weapons including the Comet, free-for-all | People ask for another round |
 | **3. Your planet** | Free moonlets, all 12 dials, building, wardens, law levels | People visit each other's planets without being told to |
 | **4. Gangs** | Gangs, HQs, Reign, raids, turf wars, galaxy map | Two gangs fight a full 25 v 25 |
 | **5. Outlaws** | Bounties, The Pit, jailbreaks, Nightfall | Players hunt each other on their own |

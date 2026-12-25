@@ -64,25 +64,28 @@ function Composer({ game }: { game: Game }) {
   const [text, setText] = useState("");
   const field = useRef<HTMLInputElement>(null);
   useEffect(() => field.current?.focus(), []);
+  const send = () => {
+    game.say(text);
+    setText("");
+    // On a keyboard, one line sends you back to the game. On a phone the chat stays open to talk.
+    if (!text.trim() || !game.hud.get().touch) game.setTyping(false);
+    else field.current?.focus();
+  };
+  // Not a form: some embedded pages block submitting them.
   return (
-    <form
-      className="pointer-events-auto flex gap-2"
-      onSubmit={(event) => {
-        event.preventDefault();
-        game.say(text);
-        setText("");
-        // On a keyboard, one line sends you back to the game. On a phone the chat stays open to talk.
-        if (!text.trim() || !game.hud.get().touch) game.setTyping(false);
-      }}
-    >
+    <div className="pointer-events-auto flex gap-2">
       <label htmlFor="say" className="sr-only">Message</label>
       <input
         id="say" ref={field} value={text} maxLength={MAX_CHAT_LENGTH} autoComplete="off" enterKeyHint="send" placeholder="Say something"
         onChange={(event) => setText(event.target.value)}
-        onKeyDown={(event) => event.key === "Escape" && game.setTyping(false)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") game.setTyping(false);
+          // While choosing a word in Chinese or Japanese, Enter belongs to the keyboard.
+          if (event.key === "Enter" && !event.nativeEvent.isComposing) send();
+        }}
         className="min-h-12 min-w-0 flex-1 rounded-full bg-paper px-5 text-base text-ink caret-flare placeholder:text-ink-soft"
       />
-      <Button tone="flare" type="submit">{text.trim() ? "Send" : "Close"}</Button>
-    </form>
+      <Button tone="flare" onClick={send}>{text.trim() ? "Send" : "Close"}</Button>
+    </div>
   );
 }
