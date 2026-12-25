@@ -285,7 +285,7 @@ Taken on a test machine with 50 people on one planet. Frame rate isn't listed, b
 | Script memory | 300 MB for the whole tab | 18 to 31 MB, not counting graphics memory |
 | Server work per step | 5 ms | about 0.7 ms, 2.5 ms at worst |
 | Download while hanging out | 48 kbit/s | about 45 |
-| Download in a fight | 96 kbit/s | about 91 |
+| Download in a fight | 96 kbit/s | about 91, 98 for the busiest person |
 
 ### Controls
 The camera is third-person. Phones use two thumbs with light aim assist. Ranked matches keep touch players and mouse players apart.
