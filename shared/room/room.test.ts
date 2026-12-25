@@ -1,0 +1,286 @@
+import { describe, expect, test } from "bun:test";
+import { distance, length, normalize, scale, vec3 } from "../math/vec3";
+import { encodeInputs } from "../net/codec";
+import { OFFICIAL_PLANETS } from "../planet/catalog";
+import { TOWN } from "../planet/clock";
+import { offset } from "../planet/layout";
+import { SPRINT_SPEED, Button, TICK_RATE } from "../sim/constants";
+import { testSpec } from "../sim/testing";
+import { FakeLink, opposite, TestRoom } from "./testing";
+
+const [hub] = OFFICIAL_PLANETS;
+const haven = testSpec({}, "haven");
+
+describe("the 50-person limit", () => {
+  test("the 51st person waits in orbit, and lands when someone leaves", () => {
+    const t = new TestRoom(haven);
+    const links = Array.from({ length: 52 }, (_, i) => t.join(`Person ${i}`));
+    expect(t.room.residents.size).toBe(50);
+    expect(links[49].last("welcome")).toBeDefined();
+    expect(links[50].last("welcome")).toBeUndefined();
+    expect(links[50].last("orbit")?.place).toBe(1);
+    expect(links[51].last("orbit")?.place).toBe(2);
+
+    t.room.drop(links[0]);
+    t.run(13 * TICK_RATE);
+    expect(links[50].last("welcome")).toBeDefined();
+    expect(links[51].last("orbit")?.place).toBe(1);
+    expect(t.room.residents.size).toBe(50);
+  });
+
+  test("the planet never holds more than 50, whatever happens", () => {
+    const t = new TestRoom(haven, { crowd: 30 });
+    const links: FakeLink[] = [];
+    for (let i = 0; i < 90; i++) {
+      links.push(t.join(`Person ${i}`));
+      if (i % 7 === 3) t.room.drop(links[i - 2]);
+      t.run(5);
+      expect(t.room.residents.size).toBeLessThanOrEqual(50);
+    }
+    t.run(20 * TICK_RATE, () => expect(t.room.residents.size).toBeLessThanOrEqual(50));
+  });
+
+  test("people waiting in orbit can watch, and leaving the queue moves others up", () => {
+    const t = new TestRoom(haven);
+    for (let i = 0; i < 50; i++) t.join(`Person ${i}`);
+    const [a, b] = [t.join("Waiter"), t.join("Waitress")];
+    t.run(16);
+    const view = a.snapshots.at(-1)!;
+    expect(view.self).toBeNull();
+    expect(view.players).toHaveLength(50);
+    t.room.drop(a);
+    expect(b.last("orbit")?.place).toBe(1);
+  });
+
+  test("bots make way for people", () => {
+    const t = new TestRoom({ ...haven, capacity: 10 }, { crowd: 10 });
+    expect(t.room.residents.size).toBe(10);
+    for (let i = 0; i < 10; i++) expect(t.join(`Person ${i}`).last("welcome")).toBeDefined();
+    expect(t.room.people).toBe(10);
+    expect(t.room.residents.size).toBe(10);
+    expect(t.join("Late").last("orbit")?.place).toBe(1);
+  });
+
+  test("a deathmatch planet holds 16", () => {
+    const t = new TestRoom(OFFICIAL_PLANETS[2]);
+    for (let i = 0; i < 17; i++) t.join(`Person ${i}`);
+    expect(t.room.residents.size).toBe(16);
+  });
+});
+
+describe("arriving", () => {
+  const refusal = (extra: Parameters<TestRoom["join"]>[1], name = "Ada") => {
+    const link = new TestRoom(haven).join(name, extra);
+    return { code: link.last("error")?.code, closed: link.closed !== null, landed: link.last("welcome") !== undefined };
+  };
+
+  test("anyone who hasn't said they're 18 is turned away", () => {
+    expect(refusal({ adult: false })).toEqual({ code: "adult", closed: true, landed: false });
+  });
+
+  test("old versions and bad names are turned away with a reason", () => {
+    expect(refusal({ version: 0 }).code).toBe("version");
+    expect(refusal({}, "!!").code).toBe("name");
+  });
+
+  test("two people with the same name can be told apart", () => {
+    const t = new TestRoom(haven);
+    t.join("Ada");
+    const second = t.join("ada", { token: "somebody-else-entirely" });
+    expect(t.room.residents.get(second.last("welcome")!.id)!.name).toBe("ada 2");
+  });
+
+  test("a guessable token can't be used to take over someone's place", () => {
+    const t = new TestRoom(haven);
+    t.join("Ada", { token: "abc" });
+    const thief = t.join("Eve", { token: "abc" });
+    expect(t.room.people).toBe(2);
+    expect(thief.last("welcome")?.people.map((p) => p.name)).toEqual(["Ada", "Eve"]);
+  });
+
+  test("everyone hears about arrivals and departures", () => {
+    const t = new TestRoom(haven);
+    const ada = t.join("Ada");
+    const bo = t.join("Bo");
+    expect(ada.last("joined")?.person).toMatchObject({ name: "Bo", bot: false });
+    expect(bo.last("welcome")?.people.map((p) => p.name)).toEqual(["Ada", "Bo"]);
+    t.room.drop(bo);
+    t.run(13 * TICK_RATE);
+    expect(ada.last("left")?.id).toBe(bo.last("welcome")!.id);
+  });
+
+  test("messages before joining are ignored", () => {
+    const t = new TestRoom(haven);
+    const link = new FakeLink();
+    t.say(link, { t: "chat", text: "hello?" });
+    t.room.receive(link, encodeInputs(1, [{ seq: 1, aim: vec3(1, 0, 0), moveAngle: 0, moveAmount: 1, buttons: 0 }]));
+    t.room.receive(link, "not json");
+    t.room.receive(link, new Uint8Array([9, 9, 9]));
+    expect(link.messages).toHaveLength(0);
+  });
+
+  test("a person who drops off gets the same place back within 12 seconds", () => {
+    const t = new TestRoom(haven);
+    const { link, r } = t.land("Ada");
+    t.room.drop(link);
+    t.run(5 * TICK_RATE);
+    const again = t.join("Ada");
+    expect(again.last("welcome")?.id).toBe(r.id);
+    t.run(20 * TICK_RATE);
+    expect(t.room.residents.get(r.id)).toBe(r);
+  });
+
+  test("opening a second tab moves you there and closes the first", () => {
+    const t = new TestRoom(haven);
+    const first = t.join("Ada");
+    const second = t.join("Ada");
+    expect(first.closed).toBe("busy");
+    expect(second.last("welcome")).toBeDefined();
+    expect(t.room.people).toBe(1);
+    t.room.drop(first);
+    t.run(20 * TICK_RATE);
+    expect(t.room.people).toBe(1);
+  });
+
+  test("the planet knows when nobody is left", () => {
+    const t = new TestRoom(haven, { crowd: 5 });
+    expect(t.room.deserted).toBe(true);
+    const link = t.join("Ada");
+    expect(t.room.deserted).toBe(false);
+    t.room.drop(link);
+    t.run(13 * TICK_RATE);
+    expect(t.room.deserted).toBe(true);
+  });
+});
+
+describe("the server is in charge", () => {
+  test("normal inputs move you at normal speed", () => {
+    const t = new TestRoom(haven);
+    const { link, r } = t.land("Ada");
+    t.put(r, TOWN);
+    const from = { ...r.body.position };
+    t.run(TICK_RATE, () => t.input(link, { moveAmount: 1, buttons: Button.Sprint }));
+    expect(distance(from, r.body.position)).toBeGreaterThan(SPRINT_SPEED - 1.5);
+    expect(distance(from, r.body.position)).toBeLessThan(SPRINT_SPEED + 0.5);
+  });
+
+  test("sending inputs five times too fast doesn't make you faster", () => {
+    const travelled = (perTick: number) => {
+      const t = new TestRoom(testSpec({ land: "ruins" }));
+      const { link, r } = t.land("Speedy");
+      t.put(r, vec3(0, 1, 0.1));
+      let path = 0;
+      let last = { ...r.body.position };
+      t.run(3 * TICK_RATE, () => {
+        for (let i = 0; i < perTick; i++) t.input(link, { moveAmount: 1, buttons: Button.Sprint });
+        path += distance(last, r.body.position);
+        last = { ...r.body.position };
+      });
+      return path;
+    };
+    expect(travelled(5)).toBeLessThan(travelled(1) * 1.12);
+  });
+
+  test("replayed and out-of-order inputs are ignored", () => {
+    const t = new TestRoom(haven);
+    const { link, r } = t.land("Ada");
+    const step = (seq: number) => ({ seq, aim: vec3(1, 0, 0), moveAngle: 0, moveAmount: 1, buttons: 0 });
+    t.room.receive(link, encodeInputs(1, [step(5), step(6)]));
+    t.room.receive(link, encodeInputs(1, [step(5), step(6)]));
+    t.room.receive(link, encodeInputs(1, [step(2)]));
+    expect(r.queue).toHaveLength(2);
+    t.run(3);
+    expect(r.lastSeq).toBe(6);
+    t.room.receive(link, encodeInputs(1, [step(4)]));
+    expect(r.queue).toHaveLength(0);
+  });
+
+  test("cutting your connection in mid-air doesn't leave you hanging there", () => {
+    const t = new TestRoom(haven);
+    const { link, r } = t.land("Ada");
+    t.put(r, TOWN);
+    t.run(30, () => t.input(link, { buttons: Button.Jump }));
+    expect(r.body.grounded).toBe(false);
+    t.run(4 * TICK_RATE);
+    expect(r.body.grounded).toBe(true);
+  });
+});
+
+describe("what gets sent", () => {
+  test("people over the horizon are left out, people nearby never are", () => {
+    const t = new TestRoom(haven);
+    const { link, r: me } = t.land("Ada");
+    const { r: near } = t.land("Bo");
+    const { r: far } = t.land("Cy");
+    t.put(me, TOWN);
+    t.put(near, offset(TOWN, 15, 0, 60));
+    t.put(far, opposite(TOWN));
+    t.run(4);
+    const ids = link.snapshots.at(-1)!.players.map((p) => p.id);
+    expect(ids).toContain(near.id);
+    expect(ids).not.toContain(far.id);
+  });
+
+  test("nobody with a clear line of sight is ever hidden", () => {
+    const t = new TestRoom(hub, { crowd: 50 });
+    const { link, r: me } = t.land("Ada");
+    for (let round = 0; round < 6; round++) {
+      t.run(80);
+      const shown = new Set(link.snapshots.at(-1)!.players.map((p) => p.id));
+      const eye = scale(vec3(), me.up, length(me.body.position) + 3);
+      for (const r of t.room.residents.values()) {
+        if (r === me) continue;
+        const head = scale(vec3(), r.up, length(r.body.position) + 1.7);
+        if (t.room.world.canSee(eye, head)) expect(shown.has(r.id)).toBe(true);
+      }
+    }
+  });
+
+  test("traffic with 50 people stays under the plan's 48 kbit/s", () => {
+    const t = new TestRoom(hub, { crowd: 50 });
+    const { link } = t.land("Ada");
+    t.run(40);
+    link.bytes = 0;
+    t.run(10 * TICK_RATE);
+    const kbits = (link.bytes * 8) / 10 / 1000;
+    expect(kbits).toBeGreaterThan(5);
+    expect(kbits).toBeLessThan(54);
+  });
+
+  test("fights update 20 times a second, peaceful planets 10", () => {
+    const rate = (index: number) => {
+      const t = new TestRoom(OFFICIAL_PLANETS[index]);
+      const { link } = t.land("Ada");
+      t.run(TICK_RATE);
+      return link.snapshots.length;
+    };
+    expect(rate(0)).toBe(10);
+    expect(rate(2)).toBe(20);
+  });
+
+  test("a stalled connection is skipped instead of piling up", () => {
+    const t = new TestRoom(haven);
+    const { link } = t.land("Ada");
+    link.waiting = 1_000_000;
+    t.run(40);
+    expect(link.snapshots).toHaveLength(0);
+  });
+
+  test("the snapshot carries your own exact position and last input", () => {
+    const t = new TestRoom(haven);
+    const { link, r } = t.land("Ada");
+    t.run(40, () => t.input(link, { moveAmount: 1 }));
+    const { self, ack } = link.snapshots.at(-1)!;
+    expect(distance(self!.body.position, r.body.position)).toBeLessThan(1e-4);
+    expect(ack).toBe(r.lastSeq);
+  });
+});
+
+test("everyone starts on their feet in the town of a peaceful planet", () => {
+  const t = new TestRoom(hub);
+  for (let i = 0; i < 30; i++) {
+    const { r } = t.land(`Person ${i}`);
+    expect(distance(normalize(vec3(), r.body.position), TOWN) * 60).toBeLessThan(15);
+    expect(length(r.body.position)).toBeCloseTo(t.room.world.terrain.radiusAt(r.up), 6);
+  }
+});

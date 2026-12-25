@@ -1,5 +1,5 @@
 import { addScaled, dot, sub, vec3, type Vec3 } from "../math/vec3";
-import { BODY_HEIGHT, MAX_HEALTH, MAX_SHIELD } from "./constants";
+import { BODY_HEIGHT, EYE_HEIGHT, MAX_HEALTH, MAX_SHIELD } from "./constants";
 
 export interface Vitals {
   health: number;
@@ -35,6 +35,9 @@ export function recover(vitals: Vitals, dt: number, shieldRecharges: boolean): v
   }
   if (vitals.calm > HEALTH_DELAY) vitals.health = Math.min(MAX_HEALTH, vitals.health + HEALTH_PER_SECOND * dt);
 }
+
+/** Where shots leave from. */
+export const eyeOf = (out: Vec3, feet: Vec3, up: Vec3): Vec3 => addScaled(out, feet, up, EYE_HEIGHT);
 
 export interface BodyHit {
   distance: number;

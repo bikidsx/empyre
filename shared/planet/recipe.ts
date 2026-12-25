@@ -74,7 +74,7 @@ function checkCharacter(body: string): string {
 export function randomRecipe(seed: number, law: Law = "haven"): Recipe {
   const rng = new Rng(seed);
   const dials = {} as Record<string, string>;
-  for (const dial of DIAL_IDS) dials[dial] = rng.pick(DIALS[dial]).id;
+  for (const dial of DIAL_IDS) dials[dial] = rng.pick<{ id: string }>(DIALS[dial]).id;
   return { seed: hash32(seed, 77) % SEED_LIMIT, law, dials: dials as Dials };
 }
 
