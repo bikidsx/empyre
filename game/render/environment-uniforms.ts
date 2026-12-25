@@ -12,6 +12,8 @@ interface LampSpot {
   color: Rgb;
 }
 
+const MAX_SPARKS = 3;
+
 const v = (c: Rgb) => new Vector3(c[0], c[1], c[2]);
 
 /**
@@ -25,6 +27,7 @@ export class EnvironmentUniforms {
   private readonly nearest: LampSpot[] = [];
   private flash = 0;
   private lampTimer = 0;
+  private readonly sparks: (LampSpot & { life: number; age: number })[] = [];
 
   constructor(private readonly world: World) {
     const { env } = world;
@@ -107,7 +110,20 @@ export class EnvironmentUniforms {
     }
     const spots = u.uLamp.value as Vector4[];
     const colors = u.uLampColor.value as Vector3[];
-    for (let i = 0; i < LAMP_COUNT; i++) {
+    for (let i = this.sparks.length - 1; i >= 0; i--) {
+      const spark = this.sparks[i];
+      spark.age += dt;
+      if (spark.age >= spark.life) this.sparks.splice(i, 1);
+    }
+    // Rockets and explosions borrow slots from the lamps furthest away.
+    const borrowed = Math.min(MAX_SPARKS, this.sparks.length);
+    for (let i = 0; i < borrowed; i++) {
+      const spark = this.sparks[this.sparks.length - 1 - i];
+      const slot = LAMP_COUNT - 1 - i;
+      spots[slot].set(spark.position.x, spark.position.y, spark.position.z, spark.reach);
+      colors[slot].set(spark.color[0], spark.color[1], spark.color[2]).multiplyScalar(1 - spark.age / spark.life);
+    }
+    for (let i = 0; i < LAMP_COUNT - borrowed; i++) {
       const lamp = this.nearest[i];
       if (!lamp) {
         colors[i].set(0, 0, 0);
@@ -122,6 +138,12 @@ export class EnvironmentUniforms {
       const flicker = lamp.color[2] < 0.3 ? 0.86 + 0.14 * Math.sin(seconds * 11 + i * 2) * Math.sin(seconds * 7.3) : 1;
       colors[i].set(lamp.color[0], lamp.color[1], lamp.color[2]).multiplyScalar(fade * flicker);
     }
+  }
+
+  /** A light that fades out, such as from a rocket or an explosion. */
+  addSpark(position: Vec3, reach: number, color: Rgb, life: number): void {
+    this.sparks.push({ position: new Vector3(position.x, position.y, position.z), reach, color, life, age: 0 });
+    if (this.sparks.length > 12) this.sparks.shift();
   }
 
   /** Lights up the whole view for an instant. */

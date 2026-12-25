@@ -48,6 +48,13 @@ export class ModelBuilder {
   private readonly alts: number[] = [];
   private readonly extras: number[] = [];
 
+  /** Below 1, round parts use fewer sides. For things seen from far away. */
+  constructor(private readonly detail = 1) {}
+
+  private sides(wanted: number): number {
+    return Math.max(4, Math.round(wanted * this.detail));
+  }
+
   get triangleCount(): number {
     return this.positions.length / 9;
   }
@@ -56,6 +63,12 @@ export class ModelBuilder {
     const geometry = source.index ? source.toNonIndexed() : source;
     const { at = [0, 0, 0], turn = [0, 0, 0], size = 1 } = place;
     const scale = typeof size === "number" ? new Vector3(size, size, size) : new Vector3(...size);
+    if (this.detail < 1) {
+      // From a distance nobody can see a nose. Leave out the tiny parts.
+      geometry.computeBoundingBox();
+      const extent = geometry.boundingBox!.getSize(new Vector3()).multiply(scale);
+      if (Math.max(Math.abs(extent.x), Math.abs(extent.y), Math.abs(extent.z)) < 0.07) return this;
+    }
     geometry.applyMatrix4(new Matrix4().compose(
       new Vector3(...at), new Quaternion().setFromEuler(new Euler(...turn)), scale,
     ));
@@ -85,11 +98,11 @@ export class ModelBuilder {
   }
 
   tube(top: number, bottom: number, height: number, sides: number, style: PartStyle, place?: Placement): this {
-    return this.add(new CylinderGeometry(top, bottom, height, sides), style, place);
+    return this.add(new CylinderGeometry(top, bottom, height, this.sides(sides)), style, place);
   }
 
   cone(radius: number, height: number, sides: number, style: PartStyle, place?: Placement): this {
-    return this.add(new ConeGeometry(radius, height, sides), style, place);
+    return this.add(new ConeGeometry(radius, height, this.detail < 1 ? Math.min(sides, this.sides(sides)) : sides), style, place);
   }
 
   gem(radius: number, detail: number, style: PartStyle, place?: Placement): this {
@@ -101,7 +114,15 @@ export class ModelBuilder {
   }
 
   ball(radius: number, style: PartStyle, place?: Placement, segments = 12): this {
-    return this.add(new SphereGeometry(radius, segments, Math.max(6, Math.round(segments * 0.7))), { smooth: true, ...style }, place);
+    const across = this.sides(segments);
+    return this.add(new SphereGeometry(radius, across, Math.max(3, Math.round(across * 0.62))), { smooth: true, ...style }, place);
+  }
+
+  /** The top part of a ball, open underneath. `cover` is how far down it reaches: 0.5 is half. */
+  dome(radius: number, cover: number, style: PartStyle, place?: Placement, segments = 12): this {
+    const across = this.sides(segments);
+    const geometry = new SphereGeometry(radius, across, Math.max(3, Math.round(across * cover * 0.8)), 0, Math.PI * 2, 0, Math.PI * cover);
+    return this.add(geometry, { smooth: true, ...style }, place);
   }
 
   /** An icosahedron pushed about at random, for rocks and leaves. */

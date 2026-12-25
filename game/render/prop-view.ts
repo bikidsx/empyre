@@ -152,6 +152,10 @@ const PAVED_RADIUS = 12;
 
 const WIND = { still: 0.012, breeze: 0.1, gale: 0.3 } as const;
 
+/** The material for anything made with ModelBuilder and drawn many times. */
+export const modelMaterial = (env: EnvironmentUniforms, wind = 0): ShaderMaterial =>
+  worldMaterial(env, VERTEX, FRAGMENT, { uWind: { value: wind } });
+
 /** Buildings, plants, rocks, clouds and grass. One draw for each kind. */
 export class PropView {
   readonly group = new Group();
