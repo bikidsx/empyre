@@ -98,7 +98,7 @@ export function Character({ name, look, error, onName, onLook, onDone }: {
             );
           })}
         </div>
-        <div className="mt-6 flex gap-3 not-wide:[&>button]:px-4 short:mt-4">
+        <div className="mt-6 flex gap-3 tall:[&>button]:px-4 short:mt-4">
           <Button tone="quiet" onClick={() => onLook(packLook(randomLook(Math.random)))}>Shuffle</Button>
           <Button className="flex-1" onClick={onDone}>Choose a planet</Button>
         </div>
@@ -137,9 +137,9 @@ export function Galaxy({ spec, counts, live, onPick, onLand, onPractise, onMix, 
           {count ? headCount(count, spec.capacity) : live ? "" : PREVIEW ? "This preview is for one person and bots." : "Live planets can’t be reached right now. You can still practise with bots."}
         </p>
       </div>
-      <div className="pointer-events-auto mt-5 flex items-center gap-3 not-wide:[&>button]:px-4 wide:mt-7 short:mt-3 short:[&>button]:min-h-12">
-        {live && <Button tone="paper" className="min-h-14 px-8 text-lg not-wide:flex-1" onClick={onLand}>Land</Button>}
-        <Button tone={live ? "quiet-dark" : "paper"} className={`min-h-14 ${live ? "" : "px-8 text-lg not-wide:flex-1"}`} onClick={onPractise}>Practise with bots</Button>
+      <div className="pointer-events-auto mt-5 flex items-center gap-3 tall:[&>button]:px-4 wide:mt-7 short:mt-3 short:[&>button]:min-h-12">
+        {live && <Button tone="paper" className="min-h-14 px-8 text-lg tall:flex-1" onClick={onLand}>Land</Button>}
+        <Button tone={live ? "quiet-dark" : "paper"} className={`min-h-14 ${live ? "" : "px-8 text-lg tall:flex-1"}`} onClick={onPractise}>Practise with bots</Button>
       </div>
       <nav aria-label="Planets" className="pointer-events-auto mt-5 flex items-center gap-1 wide:mt-10 short:mt-3">
         <IconButton label="Previous planet" onClick={() => step(-1)} className="-ml-1"><ArrowIcon back /></IconButton>
@@ -214,7 +214,7 @@ export function Mixer({ recipe, name, live, onChange, onLand, onBack }: {
           {traits.slice(0, 3).map((trait) => <li key={trait.id}>{trait.text}</li>)}
         </ul>
         <div className="mt-4 flex gap-3 wide:mt-5">
-          <Button className="min-h-14 px-8 text-lg not-wide:flex-1" onClick={onLand}>{live ? "Land here" : "Practise here"}</Button>
+          <Button className="min-h-14 px-8 text-lg tall:flex-1" onClick={onLand}>{live ? "Land here" : "Practise here"}</Button>
           <Button tone="quiet" className="min-h-14" onClick={() => onChange(randomRecipe(Math.floor(Math.random() * 2 ** 31), recipe.law))}>Shuffle</Button>
         </div>
       </div>
