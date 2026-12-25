@@ -50,7 +50,7 @@ export class BotCrew {
     const taken = new Set([...this.room.residents.values()].map((r) => r.name));
     const name = NAMES.find((candidate, i) => !taken.has(candidate) && i >= n % NAMES.length) ??
       NAMES.find((candidate) => !taken.has(candidate)) ?? `Bot ${n}`;
-    const bot = this.room.add(name, Math.floor(this.room.random() * LOOK_LIMIT), `bot-${n}`);
+    const bot = this.room.add(name, Math.floor(this.room.random() * LOOK_LIMIT), `bot-${n}`, true);
     bot.brain = new Brain(bot, this.room);
   }
 

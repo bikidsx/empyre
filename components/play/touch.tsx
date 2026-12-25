@@ -10,13 +10,13 @@ function Hold({ game, press, label, className, look = false, children }: {
 }) {
   const down = (event: PointerEvent<HTMLButtonElement>) => {
     event.preventDefault();
-    game.controls.press(press);
+    // The controls notice when this finger lifts, even if the button has gone by then.
+    game.controls.press(press, event.pointerId);
     if (look) game.controls.startLook(event);
   };
-  const up = () => game.controls.lift(press);
   return (
     <button
-      type="button" aria-label={label} onPointerDown={down} onPointerUp={up} onPointerCancel={up} onContextMenu={(event) => event.preventDefault()}
+      type="button" aria-label={label} onPointerDown={down} onContextMenu={(event) => event.preventDefault()}
       className={`plate no-touch pointer-events-auto absolute grid place-items-center rounded-full transition-transform duration-100 active:scale-[0.92] active:bg-ink ${className}`}
     >
       {children}

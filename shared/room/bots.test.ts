@@ -19,6 +19,17 @@ describe("bots", () => {
     expect(new Set(people.map((p) => p.name)).size).toBe(people.length);
   });
 
+  test("are announced as bots when they arrive later", () => {
+    const t = new TestRoom(testSpec({}, "haven"), { crowd: 3 });
+    const ada = t.land("Ada");
+    const bo = t.land("Bo");
+    t.room.remove(bo.r);
+    t.run(41);
+    const news = ada.link.all("joined").filter((m) => m.person.name !== "Bo");
+    expect(news.length).toBeGreaterThan(0);
+    for (const { person } of news) expect(person.bot).toBe(true);
+  });
+
   test("leave one by one as people arrive, and return when they go", () => {
     const t = new TestRoom(hub, { crowd: 6 });
     const links = ["Ada", "Bo", "Cy", "Di"].map((name) => t.join(name));

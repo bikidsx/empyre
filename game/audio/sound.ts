@@ -90,8 +90,14 @@ export class SoundStage {
   }
 
   setPaused(paused: boolean): void {
-    if (paused) void this.ctx?.suspend();
-    else void this.ctx?.resume();
+    if (paused) void this.ctx?.suspend().catch(() => {});
+    else this.nudge();
+  }
+
+  /** Phones silence a page after a call or a locked screen, and wait for a touch before letting it play again. */
+  nudge(): void {
+    const { ctx } = this;
+    if (ctx && ctx.state !== "running" && ctx.state !== "closed" && !document.hidden) void ctx.resume().catch(() => {});
   }
 
   /** Plays a sound at a place on the planet, or right by your ear if `at` is left out. */

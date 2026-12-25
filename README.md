@@ -32,7 +32,7 @@ Open http://localhost:3000. That one command runs the website and the game serve
 - **A sun that really moves:** half of every planet is dark, and you can outrun the sunset. Seas freeze on the night side and melt at sunrise
 - **Six guns,** including the orbiting Comet
 - **People:** 50 on a planet at most, then you wait in orbit. Chat, wave, dance, hug, kiss, high-five and slap. Close actions need a yes
-- **Safety:** 18+ confirmation, chat filter, links and phone numbers removed, block, report, automatic mute after several reports
+- **Safety:** 18+ confirmation, chat filter, links and phone numbers removed, block, report (even after they've left), automatic mute after several reports
 - **Practice mode:** the same game against bots, running entirely in your browser
 
 Not built yet: gangs, territory, owning planets, bounties, The Pit, Nightfall, shops and accounts. They're phases 3 to 6 of the plan.
@@ -45,7 +45,7 @@ Not built yet: gangs, territory, owning planets, bounties, The Pit, Nightfall, s
 | `server/` | WebSocket server around those rooms |
 | `game/` | The browser game: drawing, sound, controls, prediction |
 | `components/`, `app/` | Menus, on-screen controls and pages |
-| `e2e/` | A test with two real browsers |
+| `e2e/` | Tests in real browsers |
 
 ## Checks
 
@@ -55,7 +55,7 @@ bun run test         # unit tests only
 bun scripts/load-test.ts 50 20 halfdark   # 50 connections against a running server
 ```
 
-`e2e/two-players.mjs` plays the game with a phone and a desktop browser. The top of the file says how to run it.
+Two more tests play the game in real browsers: `e2e/two-players.mjs` has a phone and a desktop meet on a live planet, and `e2e/controls.mjs` checks the controls on both. The top of each file says how to run it.
 
 ## Putting it online
 

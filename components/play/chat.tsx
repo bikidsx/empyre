@@ -10,16 +10,23 @@ const SHOWN = 6;
 /** Lines fade from the quiet view after this long. All of them return when you open the chat. */
 const LINGER_MS = 14_000;
 
-function Line({ line }: { line: ChatLine }) {
+function Line({ game, line }: { game: Game; line: ChatLine }) {
   if (line.kind !== "say") {
     return <p className={`leading-snug ${line.kind === "notice" ? "font-semibold text-bulb" : "text-paper/75"}`}>{line.text}</p>;
   }
+  const { from } = line;
+  const name = (
+    <>
+      <i className="inline-block h-[0.62em] w-[0.62em] rounded-[3px]" style={{ background: line.color }} aria-hidden="true" />
+      {line.name}
+    </>
+  );
+  const look = "mr-1.5 inline-flex items-baseline gap-1.5 font-bold";
   return (
     <p className="leading-snug [overflow-wrap:anywhere]">
-      <b className="mr-1.5 inline-flex items-baseline gap-1.5">
-        <i className="inline-block h-[0.62em] w-[0.62em] rounded-[3px]" style={{ background: line.color }} aria-hidden="true" />
-        {line.name}
-      </b>
+      {from === null || line.mine ? <b className={look}>{name}</b> : (
+        <button type="button" onClick={() => game.openPerson(from)} className={`pointer-events-auto -my-1 py-1 ${look}`}>{name}</button>
+      )}
       {line.text}
     </p>
   );
@@ -49,7 +56,7 @@ export function Chat({ game }: { game: Game }) {
         className={`flex flex-col gap-1 rounded-2xl text-[0.9688rem] ${lines.length ? "plate px-3.5 py-2.5" : ""} ${typing ? "pointer-events-auto max-h-[38dvh] min-h-24 overflow-y-auto overscroll-contain" : ""}`}
       >
         {typing && chat.length === 0 && <p className="text-paper/75">Everyone on the planet sees what you say.</p>}
-        {lines.map((line) => <Line key={line.key} line={line} />)}
+        {lines.map((line) => <Line key={line.key} game={game} line={line} />)}
       </div>
       {typing ? <Composer game={game} /> : (
         <div className={`pointer-events-auto ${touch ? "hidden" : ""}`}>

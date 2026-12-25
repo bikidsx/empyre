@@ -16,7 +16,7 @@ export function Play({ game, settings, onSettings, onRetry, onPractise, onLeave 
   game: Game; settings: GameSettings; onSettings: (settings: GameSettings) => void;
   onRetry: () => void; onPractise: () => void; onLeave: () => void;
 }) {
-  const playing = useStore(game.hud, (s) => s.status?.is === "playing" || (s.status?.is === "reconnecting" && s.status.attempt === 1));
+  const playing = useStore(game.hud, (s) => s.status?.is === "playing");
   const touch = useStore(game.hud, (s) => s.touch);
   return (
     <main className="pointer-events-none absolute inset-0 overflow-hidden">

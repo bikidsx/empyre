@@ -42,6 +42,8 @@ export interface PersonCard {
   /** Close enough for a hug. */
   close: boolean;
   canFly: boolean;
+  /** They've left. You can still block or report them. */
+  gone: boolean;
 }
 
 export type Safety =

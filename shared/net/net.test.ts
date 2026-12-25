@@ -112,6 +112,8 @@ describe("snapshots", () => {
   const selfAt = (): SelfView => {
     const arms = createArms();
     takeGun(arms, "ranger");
+    arms.cooldown = 0.25;
+    arms.otherCooldown = 1.5;
     return { body: standAt(world), arms, health: 73, shield: 12, dead: false, protected: true, action: 3 };
   };
 
@@ -119,7 +121,7 @@ describe("snapshots", () => {
     const self = selfAt();
     const back = decodeSnapshot(encodeSnapshot({ tick: 1, ack: 9, self, players: [] }))!.self!;
     expect(distance(back.body.position, self.body.position)).toBeLessThan(1e-5);
-    expect(back.arms.guns).toEqual(self.arms.guns);
+    expect(back.arms).toEqual(self.arms);
     expect(back.arms.guns[0].spare).toBe(Infinity);
     expect(back).toMatchObject({ health: 73, shield: 12, dead: false, protected: true, action: 3 });
   });
@@ -159,7 +161,7 @@ describe("messages from strangers", () => {
       "", "null", "[]", "7", "{", '{"t":"nope"}', '{"t":"chat"}', '{"t":"chat","text":5}',
       '{"t":"act","action":"__proto__"}', '{"t":"act","action":"none"}', '{"t":"act","action":"slapped"}', '{"t":"act","action":"hug","target":-1}',
       '{"t":"act","action":"hug","target":1.5}', '{"t":"report","target":1,"reason":"idk"}', '{"t":"ping","at":null}',
-      '{"t":"block","target":1}', '{"t":"reply","from":1,"yes":"yes"}',
+      '{"t":"block","target":1}', '{"t":"reply","from":1,"action":"hug","yes":"yes"}', '{"t":"reply","from":1,"yes":true}',
       JSON.stringify({ ...join, look: 99999999 }), JSON.stringify({ ...join, name: { evil: 1 } }), JSON.stringify({ ...join, adult: "true" }),
       JSON.stringify({ t: "chat", text: "a".repeat(MAX_MESSAGE_LENGTH) }),
     ];

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { Rng } from "../math/rng";
 import { distance, length, normalize, scale, vec3 } from "../math/vec3";
 import { encodeInputs } from "../net/codec";
 import { OFFICIAL_PLANETS } from "../planet/catalog";
@@ -90,6 +91,13 @@ describe("arriving", () => {
     expect(t.room.residents.get(second.last("welcome")!.id)!.name).toBe("ada 2");
   });
 
+  test("a name that only looks the same gets a number too", () => {
+    const t = new TestRoom(haven);
+    t.land("Ada");
+    expect(t.land("Ad\u0430").r.name).toBe("Ad\u0430 2");
+    expect(t.join("A.d.a", { token: "another-private-token" }).last("welcome")!.people.at(-1)!.name).toBe("A.d.a 3");
+  });
+
   test("a guessable token can't be used to take over someone's place", () => {
     const t = new TestRoom(haven);
     t.join("Ada", { token: "abc" });
@@ -140,6 +148,25 @@ describe("arriving", () => {
     t.room.drop(first);
     t.run(20 * TICK_RATE);
     expect(t.room.people).toBe(1);
+  });
+
+  test("losing your connection in orbit doesn't lose your place in line", () => {
+    const t = new TestRoom(testSpec({}, "warzone"));
+    const crowd = Array.from({ length: t.room.spec.capacity }, (_, i) => t.join(`Person ${i}`));
+    const ada = t.join("Ada");
+    const bo = t.join("Bo");
+    const again = t.join("Ada");
+    expect(ada.closed).toBe("busy");
+    expect(again.last("orbit")?.place).toBe(1);
+    expect(bo.last("orbit")?.place).toBe(2);
+    t.room.drop(ada);
+    expect(t.room.waiting).toHaveLength(2);
+    t.room.remove([...t.room.residents.values()][0]);
+    t.run(41);
+    expect(again.last("welcome")).toBeDefined();
+    expect(ada.last("welcome")).toBeUndefined();
+    expect([...t.room.residents.values()].filter((r) => r.name.startsWith("Ada"))).toHaveLength(1);
+    expect(crowd).toHaveLength(t.room.spec.capacity);
   });
 
   test("the planet knows when nobody is left", () => {
@@ -249,6 +276,94 @@ describe("the server is in charge", () => {
     expect(r.body.grounded).toBe(false);
     t.run(4 * TICK_RATE);
     expect(r.body.grounded).toBe(true);
+  });
+});
+
+describe("time runs at the same speed for everyone", () => {
+  /** Sends 40 inputs a second in bunches, and returns how many Sidearm shots came out in a minute. */
+  const shotsFired = (every: number, perBunch: number) => {
+    const t = new TestRoom(testSpec({}, "warzone"));
+    const { link, r } = t.land("Ada");
+    let shots = 0;
+    let last = r.arms.shots;
+    t.run(60 * TICK_RATE, (i) => {
+      r.vitals.health = 100;
+      if (i % every === 0) for (let n = 0; n < perBunch; n++) t.input(link, { aim: { ...r.up }, buttons: Button.Fire });
+      shots += r.arms.shots - last;
+      last = r.arms.shots;
+    });
+    return shots;
+  };
+
+  test("going quiet and then sending everything at once gains nothing", () => {
+    const honest = shotsFired(1, 1);
+    for (const every of [10, 12, 14, 16, 18, 20, 24]) expect(shotsFired(every, 10)).toBeLessThanOrEqual(honest * 1.02);
+  });
+
+  test("sending fewer inputs doesn't make you fall slowly", () => {
+    const fall = (every: number) => {
+      const t = new TestRoom(haven);
+      const { link, r } = t.land("Ada");
+      t.put(r, TOWN);
+      r.moveTo(scale(vec3(), r.body.position, 1 + 14 / length(r.body.position)), r.body.forward, 1);
+      r.body.grounded = false;
+      let ticks = 0;
+      while (!r.body.grounded && ticks < 1000) t.run(1, () => void (ticks++ % every === 0 && t.input(link, {})));
+      return ticks;
+    };
+    const honest = fall(1);
+    for (const every of [2, 6, 9]) expect(fall(every)).toBeLessThan(honest + 14);
+  });
+
+  test("the lag from one network hiccup goes away again", () => {
+    for (const stall of [16, 20, 40, 80]) {
+      const t = new TestRoom(haven);
+      const { link, r } = t.land("Ada");
+      t.run(40, () => t.input(link, {}));
+      t.run(stall);
+      for (let n = 0; n < stall; n++) t.input(link, {});
+      t.run(3 * TICK_RATE, () => t.input(link, {}));
+      expect(r.queue.length).toBeLessThanOrEqual(3);
+    }
+  });
+
+  test("ordinary jitter never costs a step, even right after landing", () => {
+    /** Walks for five seconds. Messages arrive in order, but up to `jitter` ticks late. */
+    const walk = (jitter: number) => {
+      const rng = new Rng(9);
+      const t = new TestRoom(haven);
+      const { link, r } = t.land("Ada");
+      t.put(r, TOWN);
+      t.run(30);
+      let sent = 0;
+      let arrived = 0;
+      const due: number[] = [];
+      t.run(240, (tick) => {
+        if (tick < 200) due[sent++] = Math.max(due[sent - 2] ?? 0, tick + Math.floor(rng.next() * (jitter + 1)));
+        while (arrived < sent && due[arrived] <= tick) {
+          arrived++;
+          t.input(link, { moveAmount: 1 });
+        }
+      });
+      return { ...r.body.position };
+    };
+    for (const jitter of [2, 4, 6]) expect(distance(walk(0), walk(jitter))).toBeLessThan(1e-9);
+  });
+
+  test("a short hiccup costs nothing: every step still counts", () => {
+    /** Always 70 inputs over 70 ticks. Eight of them may arrive late, all together. */
+    const walk = (late: boolean) => {
+      const t = new TestRoom(haven);
+      const { link, r } = t.land("Ada");
+      t.put(r, TOWN);
+      const go = () => t.input(link, { moveAmount: 1 });
+      t.run(20, go);
+      t.run(8, late ? undefined : go);
+      if (late) for (let n = 0; n < 8; n++) go();
+      t.run(42, go);
+      return { ...r.body.position };
+    };
+    expect(distance(walk(false), walk(true))).toBeLessThan(1e-9);
   });
 });
 

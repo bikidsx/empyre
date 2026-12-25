@@ -12,6 +12,8 @@ import { RateLimit, RepeatGuard } from "./moderation";
 export interface Link {
   send(data: string | ArrayBuffer): void;
   close(code: number, reason: string): void;
+  /** Where they're connecting from. Never shown to anyone, and never written down. */
+  readonly source?: string;
   /** Bytes waiting to go out. A phone in a tunnel builds these up. */
   backlog(): number;
 }
@@ -43,7 +45,10 @@ export class Resident {
   lastSeq = 0;
   /** Steps they may still take. Stops a hacked client from moving faster than time. */
   credit = 0;
-  starved = 0;
+  /** Ticks since their last input. */
+  silence = 0;
+  /** Ticks in a row with more inputs waiting than there should be. */
+  behind = 0;
   readonly aim = vec3(1, 0, 0);
   buttons = 0;
 
@@ -64,17 +69,14 @@ export class Resident {
   lastHurtBy: { id: number; tick: number } | null = null;
 
   // Social
-  /** Tokens, not ids, because ids are reused after someone leaves. */
-  readonly blocked = new Set<string>();
   readonly chatLimit = new RateLimit(5, 8_000);
   readonly actLimit = new RateLimit(6, 6_000);
   readonly slapLimit = new RateLimit(2, 8_000);
   readonly hopLimit = new RateLimit(1, 2_500);
-  readonly reportLimit = new RateLimit(5, 600_000);
   readonly repeats = new RepeatGuard();
-  mutedUntil = 0;
   /** Last time they moved, looked round, pressed something or spoke. */
   activeAt = 0;
+  landedAt = 0;
 
   /** When the connection dropped, so a quick reconnect gets the same place back. */
   goneSince = 0;
@@ -88,12 +90,10 @@ export class Resident {
     readonly id: number,
     public name: string,
     public look: number,
+    /** Private. Proves who they are after a dropped connection, and is what blocks and reports refer to. */
     readonly token: string,
+    readonly isBot = false,
   ) {}
-
-  get isBot(): boolean {
-    return this.brain !== null;
-  }
 
   tell(message: ServerMessage): void {
     this.link?.send(JSON.stringify(message));

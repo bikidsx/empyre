@@ -78,6 +78,8 @@ export class Stage {
   private shadowTarget: WebGLRenderTarget | null = null;
   private composer: EffectComposer | null = null;
   private bloom: UnrealBloomPass | null = null;
+  private passes: { dispose(): void }[] = [];
+  private readonly retired: { dispose(): void }[] = [];
   private readonly size = new Vector2(1, 1);
   private readonly shadowMatrix = new Matrix4();
 
@@ -96,7 +98,7 @@ export class Stage {
     if (this.planet) {
       this.scene.remove(this.planet.group);
       this.shadowScene.remove(this.planet.casters);
-      this.planet.dispose();
+      this.retire(this.planet);
     }
     this.planet = next;
     this.scene.add(next.group);
@@ -104,6 +106,14 @@ export class Stage {
     next.props.setDetail(QUALITY[this.quality].detail);
     this.connectShadows();
     return next;
+  }
+
+  /**
+   * Throws something away after the next picture is drawn. By then its
+   * replacement is using the same shaders, so they don't have to be built again.
+   */
+  retire(...things: { dispose(): void }[]): void {
+    this.retired.push(...things);
   }
 
   setQuality(level: QualityLevel): void {
@@ -127,6 +137,9 @@ export class Stage {
     this.planet?.props.setDetail(q.detail);
 
     this.composer?.dispose();
+    // The composer leaves its passes for us to clean up.
+    for (const pass of this.passes) pass.dispose();
+    this.passes = [];
     this.composer = null;
     this.bloom = null;
     if (q.bloom) {
@@ -134,8 +147,10 @@ export class Stage {
       this.composer = new EffectComposer(this.renderer, target);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
       this.bloom = new UnrealBloomPass(new Vector2(4, 4), 0.34, 0.5, 1.35);
+      const output = new OutputPass();
       this.composer.addPass(this.bloom);
-      this.composer.addPass(new OutputPass());
+      this.composer.addPass(output);
+      this.passes = [this.bloom, output];
     }
     this.applySize();
   }
@@ -186,6 +201,7 @@ export class Stage {
       renderer.setRenderTarget(null);
       renderer.render(this.scene, this.camera);
     }
+    for (const thing of this.retired.splice(0)) thing.dispose();
   }
 
   private renderShadows(clock: Clock, focus: Vector3): void {
@@ -220,6 +236,8 @@ export class Stage {
 
   dispose(): void {
     this.planet?.dispose();
+    for (const thing of [...this.retired.splice(0), ...this.passes]) thing.dispose();
+    this.shadowTarget?.depthTexture?.dispose();
     this.shadowTarget?.dispose();
     this.composer?.dispose();
     this.renderer.dispose();

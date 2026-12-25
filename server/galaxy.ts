@@ -1,6 +1,7 @@
 import { OFFICIAL_PLANETS, resolvePlanet, type PlanetSpec } from "../shared/planet/catalog";
 import { World } from "../shared/planet/world";
 import { PlanetRoom } from "../shared/room/room";
+import { SafetyBook } from "../shared/room/safety";
 import type { Report } from "../shared/room/social";
 import { TICK_MS } from "../shared/sim/constants";
 
@@ -11,6 +12,8 @@ export interface PlanetStatus {
   waiting: number;
   capacity: number;
 }
+
+const isOfficial = (id: string): boolean => OFFICIAL_PLANETS.some((planet) => planet.id === id);
 
 interface Awake {
   room: PlanetRoom;
@@ -28,6 +31,8 @@ export class Galaxy {
   private readonly awake = new Map<string, Awake>();
   /** Recently built worlds, so a planet that wakes again doesn't need rebuilding. */
   private readonly worlds = new Map<string, World>();
+  /** Blocks and mutes hold on every planet. */
+  private readonly safety = new SafetyBook();
   private timer: ReturnType<typeof setInterval> | null = null;
   private due = 0;
   /** Milliseconds each recent round of steps took, for the health page. */
@@ -49,19 +54,27 @@ export class Galaxy {
     return this.awake.size;
   }
 
-  /** Finds a planet by name or code, waking it if needed. Null if it doesn't exist or there's no space. */
-  visit(ref: string): PlanetRoom | null {
+  /** Finds a planet by name or code, waking it if needed. */
+  visit(ref: string): PlanetRoom | "unknown" | "full" {
     const spec = resolvePlanet(ref);
-    if (!spec) return null;
+    if (!spec) return "unknown";
     const known = this.awake.get(spec.id);
     if (known) {
       known.emptySince = null;
       return known.room;
     }
-    if (this.awake.size >= this.options.maxPlanets) return null;
-    const room = new PlanetRoom({ spec, world: this.world(spec), now: this.options.now, onReport: this.options.onReport });
+    if (!isOfficial(spec.id) && !this.makeSpace()) return "full";
+    const room = new PlanetRoom({ spec, world: this.world(spec), now: this.options.now, onReport: this.options.onReport, safety: this.safety });
     this.awake.set(spec.id, { room, emptySince: this.now });
     return room;
+  }
+
+  /** True if one more made planet may wake. Puts the one that has been empty longest to sleep if it must. */
+  private makeSpace(): boolean {
+    const made = [...this.awake].filter(([id]) => !isOfficial(id));
+    if (made.length < this.options.maxPlanets) return true;
+    const empty = made.filter(([, planet]) => planet.room.deserted).sort(([, a], [, b]) => (a.emptySince ?? Infinity) - (b.emptySince ?? Infinity));
+    return empty.length > 0 && this.awake.delete(empty[0][0]);
   }
 
   private world(spec: PlanetSpec): World {
@@ -112,8 +125,9 @@ export class Galaxy {
   }
 
   private close(room: PlanetRoom): void {
-    for (const r of room.residents.values()) r.link?.close(1011, "planet failed");
-    for (const { link } of room.waiting) link.close(1011, "planet failed");
+    // Closing a connection takes it off these lists right away, so go through copies.
+    for (const r of [...room.residents.values()]) r.link?.close(1011, "planet failed");
+    for (const { link } of [...room.waiting]) link.close(1011, "planet failed");
   }
 
   /** Real head counts for the menu. Bots are never included. */

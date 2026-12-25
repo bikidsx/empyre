@@ -305,3 +305,38 @@ describe("the Comet", () => {
     }
   });
 });
+
+describe("swapping guns", () => {
+  const carrying = (id: "longshot" | "scattergun" | "comet") => {
+    const arms = createArms();
+    takeGun(arms, id);
+    arms.cooldown = 0;
+    return arms;
+  };
+  const step = (arms: ReturnType<typeof createArms>, buttons: number) => stepArms(arms, buttons, TICK_DT, true);
+
+  test("doesn't make a slow gun fire any faster", () => {
+    for (const id of ["longshot", "scattergun", "comet"] as const) {
+      const arms = carrying(id);
+      expect(step(arms, Button.Fire)).toBe(id);
+      let ticks = 0;
+      // Away and straight back again, then hold the trigger.
+      for (const buttons of [Button.Swap, 0, Button.Swap]) {
+        step(arms, buttons);
+        ticks++;
+      }
+      while (step(arms, Button.Fire) === null) ticks++;
+      expect((ticks + 1) * TICK_DT).toBeGreaterThanOrEqual(60 / WEAPONS[id].shotsPerMinute - TICK_DT * 1.01);
+    }
+  });
+
+  test("still lets you follow up quickly with the other gun", () => {
+    const arms = carrying("longshot");
+    step(arms, Button.Fire);
+    step(arms, Button.Swap);
+    let ticks = 1;
+    while (step(arms, Button.Fire) === null) ticks++;
+    expect(activeGun(arms).id).toBe("sidearm");
+    expect(ticks * TICK_DT).toBeLessThan(0.45);
+  });
+});

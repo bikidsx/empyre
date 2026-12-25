@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CloseIcon } from "@/components/icons";
 import { Button, IconButton } from "@/components/ui";
 import { useStore } from "@/components/use-store";
@@ -13,6 +13,20 @@ const REASONS: Record<ReportReason, string> = {
   hate: "Hate or slurs", scam: "Scam or spam", cheating: "Cheating",
 };
 
+/** Closes a panel with Esc, or with the key that opened it. While you're steering, the keys belong to the game. */
+function useCloseKeys(game: Game, open: boolean, key: string, close: () => void) {
+  useEffect(() => {
+    if (!open) return;
+    const pressed = (event: KeyboardEvent) => {
+      if (game.controls.enabled || event.repeat || (event.code !== "Escape" && event.code !== key)) return;
+      event.preventDefault();
+      close();
+    };
+    addEventListener("keydown", pressed);
+    return () => removeEventListener("keydown", pressed);
+  }, [game, open, key, close]);
+}
+
 export function PersonPanel({ game }: { game: Game }) {
   const person = useStore(game.hud, (s) => s.person);
   if (!person) return null;
@@ -23,17 +37,19 @@ function Card({ game, person }: { game: Game; person: NonNullable<ReturnType<Gam
   const [reporting, setReporting] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => heading.current?.focus(), [reporting]);
-  const { id, name, bot, close, blocked, canFly } = person;
+  const { id, name, bot, close, blocked, canFly, gone } = person;
+  useCloseKeys(game, true, "KeyE", useCallback(() => game.closePerson(), [game]));
   const then = (run: () => void) => () => {
     run();
     game.closePerson();
   };
   return (
-    <section aria-label={name} className={CARD} onKeyDown={(event) => event.key === "Escape" && game.closePerson()}>
+    <section aria-label={name} className={CARD}>
       <div className="flex items-start justify-between gap-4">
         <div>
           <h2 ref={heading} tabIndex={-1} className="poster text-[2.5rem] outline-none [overflow-wrap:anywhere]">{reporting ? `Report ${name}` : name}</h2>
           {!reporting && bot && <p className="mt-1 text-ink-soft">A bot. It leaves when more people land.</p>}
+          {!reporting && gone && <p className="mt-1 text-ink-soft">They’ve left. You can still block or report them.</p>}
         </div>
         <IconButton label="Close" tone="quiet" onClick={() => game.closePerson()}><CloseIcon /></IconButton>
       </div>
@@ -50,7 +66,7 @@ function Card({ game, person }: { game: Game; person: NonNullable<ReturnType<Gam
         </>
       ) : (
         <>
-          {!blocked && (
+          {!blocked && !gone && (
             <>
               <div className="mt-5 grid grid-cols-2 gap-2">
                 {PAIR_ACTIONS.map((action) => (
@@ -81,9 +97,10 @@ export function ActionsPanel({ game }: { game: Game }) {
   useEffect(() => {
     if (open) first.current?.focus({ preventScroll: true });
   }, [open]);
+  useCloseKeys(game, open, "KeyG", useCallback(() => game.openActions(false), [game]));
   if (!open) return null;
   return (
-    <section aria-label="Actions" className={CARD} onKeyDown={(event) => event.key === "Escape" && game.openActions(false)}>
+    <section aria-label="Actions" className={CARD}>
       <div className="flex items-center justify-between">
         <h2 className="poster text-[2rem]">Do something</h2>
         <IconButton label="Close" tone="quiet" onClick={() => game.openActions(false)}><CloseIcon /></IconButton>

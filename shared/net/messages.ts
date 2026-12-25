@@ -6,7 +6,7 @@ import type { WeaponId } from "../sim/weapons";
 /** Messages that happen now and then, sent as JSON. Constant traffic is in codec.ts. */
 
 /** Raised whenever browser and server must update together. */
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 export const MAX_CHAT_LENGTH = 160;
 export const MAX_NAME_LENGTH = 16;
 export const MAX_MESSAGE_LENGTH = 1000;
@@ -18,7 +18,8 @@ export type ClientMessage =
   | { t: "join"; version: number; planet: string; name: string; look: number; token: string; adult: boolean }
   | { t: "chat"; text: string }
   | { t: "act"; action: ActionId; target?: number }
-  | { t: "reply"; from: number; yes: boolean }
+  /** Names the action, so a yes can't be used for a question that arrived a moment later. */
+  | { t: "reply"; from: number; action: ActionId; yes: boolean }
   | { t: "hop"; target: number }
   | { t: "block"; target: number; on: boolean }
   | { t: "report"; target: number; reason: ReportReason }
@@ -43,7 +44,7 @@ export type RoundState =
   | { phase: "playing"; endsAt: number; target: number }
   | { phase: "break"; endsAt: number; winner: number | null };
 
-export type ErrorCode = "version" | "planet" | "adult" | "name" | "busy" | "idle";
+export type ErrorCode = "version" | "planet" | "full" | "adult" | "name" | "busy" | "idle";
 
 export type ServerMessage =
   | {
@@ -53,6 +54,8 @@ export type ServerMessage =
   /** The planet is full. `place` is your position in the queue, starting at 1. */
   | { t: "orbit"; planet: string; place: number; time: number; tick: number; people: Person[] }
   | { t: "joined"; person: Person }
+  /** Everyone here that you've blocked, on this visit or an earlier one. Replaces the last list. */
+  | { t: "blocked"; ids: number[] }
   | { t: "left"; id: number }
   | { t: "chat"; from: number; text: string }
   | { t: "acted"; from: number; to: number | null; action: ActionId }
@@ -93,13 +96,13 @@ export function parseClientMessage(text: string): ClientMessage | null {
     case "chat":
       return isText(m.text, MAX_CHAT_LENGTH * 4) ? { t: "chat", text: m.text } : null;
     case "act": {
-      if (typeof m.action !== "string" || !Object.hasOwn(ACTIONS, m.action)) return null;
-      const action = m.action as ActionId;
+      if (!isAction(m.action)) return null;
+      const { action } = m;
       if (m.target === undefined) return { t: "act", action };
       return isId(m.target) ? { t: "act", action, target: m.target } : null;
     }
     case "reply":
-      return isId(m.from) && typeof m.yes === "boolean" ? { t: "reply", from: m.from, yes: m.yes } : null;
+      return isId(m.from) && isAction(m.action) && typeof m.yes === "boolean" ? { t: "reply", from: m.from, action: m.action, yes: m.yes } : null;
     case "hop":
       return isId(m.target) ? { t: "hop", target: m.target } : null;
     case "block":
@@ -118,6 +121,7 @@ export function parseClientMessage(text: string): ClientMessage | null {
 const isText = (v: unknown, longest: number): v is string => typeof v === "string" && v.length <= longest;
 const isWhole = (v: unknown, most: number): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= most;
 const isId = (v: unknown): v is number => isWhole(v, 255);
+const isAction = (v: unknown): v is ActionId => typeof v === "string" && Object.hasOwn(ACTIONS, v);
 
 export const encodeMessage = (message: ServerMessage | ClientMessage): string => JSON.stringify(message);
 

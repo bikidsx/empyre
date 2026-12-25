@@ -5,7 +5,12 @@ import { join } from "node:path";
 import { decodeSnapshot, encodeInputs, type Snapshot } from "../shared/net/codec";
 import { PROTOCOL_VERSION, type ServerMessage } from "../shared/net/messages";
 import { distance } from "../shared/math/vec3";
-import { startServer, type GameServer } from "./app";
+import { OFFICIAL_PLANETS } from "../shared/planet/catalog";
+import { encodeRecipe } from "../shared/planet/recipe";
+import type { PlanetRoom } from "../shared/room/room";
+import { FakeLink } from "../shared/room/testing";
+import { neighbourhood, visitorAddress } from "./address";
+import { ReportFile, startServer, type GameServer } from "./app";
 import { readConfig } from "./config";
 import { Galaxy } from "./galaxy";
 
@@ -53,6 +58,13 @@ class Browser {
   async gets<T extends ServerMessage["t"]>(type: T): Promise<Extract<ServerMessage, { t: T }>> {
     return until(() => this.find(type));
   }
+}
+
+/** Visits a planet that must be there. */
+function awake(galaxy: Galaxy, ref: string): PlanetRoom {
+  const room = galaxy.visit(ref);
+  if (typeof room === "string") throw new Error(`Couldn't visit ${ref}: ${room}`);
+  return room;
 }
 
 async function until<T>(check: () => T | undefined | null | false, ms = 3000): Promise<T> {
@@ -150,7 +162,7 @@ describe("web pages", () => {
     await Bun.sleep(50);
     const { planets } = (await (await fetch(`http://${url}/planets`)).json()) as { planets: { id: string; people: number }[] };
     expect(planets.map((p) => p.id)).toEqual(["first-light", "halfdark", "crater-nine"]);
-    const room = game.galaxy.visit("first-light")!;
+    const room = awake(game.galaxy, "first-light");
     expect(room.residents.size).toBeGreaterThan(room.people);
     expect(planets[0].people).toBe(room.people);
   });
@@ -190,20 +202,62 @@ describe("planets waking and sleeping", () => {
       galaxy.step();
     }
     expect(galaxy.size).toBe(0);
-    expect(galaxy.visit("halfdark")).not.toBeNull();
+    awake(galaxy, "halfdark");
   });
 
-  test("there is a limit on planets awake at once", () => {
+  const code = (seed: number) => encodeRecipe({ ...OFFICIAL_PLANETS[0].recipe, seed });
+  const visitor = (n: number) => ({
+    t: "join", version: PROTOCOL_VERSION, planet: "", name: `Visitor ${n}`, look: 0, token: `galaxy-test-token-${n}`, adult: true,
+  });
+
+  test("there is a limit on planets awake at once, but official ones always open", () => {
     const galaxy = new Galaxy({ maxPlanets: 2 });
-    expect(galaxy.visit("first-light")).not.toBeNull();
-    expect(galaxy.visit("halfdark")).not.toBeNull();
-    expect(galaxy.visit("crater-nine")).toBeNull();
-    expect(galaxy.visit("first-light")).not.toBeNull();
+    for (const n of [1, 2]) awake(galaxy, code(n)).receive(new FakeLink(), JSON.stringify(visitor(n)));
+    expect(galaxy.visit(code(3))).toBe("full");
+    awake(galaxy, code(1));
+    for (const { id } of OFFICIAL_PLANETS) awake(galaxy, id);
+    expect(galaxy.visit("nowhere")).toBe("unknown");
+  });
+
+  test("an empty planet makes way for one someone wants to visit", () => {
+    let time = 0;
+    const galaxy = new Galaxy({ maxPlanets: 2, now: () => time });
+    awake(galaxy, code(1)).receive(new FakeLink(), JSON.stringify(visitor(1)));
+    awake(galaxy, code(2));
+    time += 1000;
+    galaxy.step();
+    awake(galaxy, code(3));
+    expect(galaxy.size).toBe(2);
+    expect(awake(galaxy, code(1)).people).toBe(1);
+  });
+
+  test("when a planet breaks, everyone on it and waiting for it is let go", () => {
+    const galaxy = new Galaxy({ maxPlanets: 5 });
+    const war = awake(galaxy, "crater-nine");
+    const links = Array.from({ length: 24 }, (_, n) => {
+      const link = new FakeLink();
+      // A real socket tells the room as soon as it closes.
+      link.close = (_code, reason) => {
+        link.closed = reason;
+        war.drop(link);
+      };
+      war.receive(link, JSON.stringify(visitor(n)));
+      return link;
+    });
+    expect(war.waiting).toHaveLength(8);
+    war.advance = () => {
+      throw new Error("test failure, expected");
+    };
+    const { error } = console;
+    console.error = () => {};
+    galaxy.step();
+    console.error = error;
+    expect(links.filter((link) => link.closed === null)).toHaveLength(0);
   });
 
   test("a planet that breaks is closed without taking the others down", () => {
     const galaxy = new Galaxy({ maxPlanets: 5 });
-    const broken = galaxy.visit("first-light")!;
+    const broken = awake(galaxy, "first-light");
     galaxy.visit("halfdark");
     broken.advance = () => {
       throw new Error("test failure, expected");
@@ -221,4 +275,48 @@ test("settings fall back safely when they're nonsense", () => {
   expect(readConfig({ PORT: "9000", ALLOWED_ORIGINS: " https://a.example , https://b.example " })).toMatchObject({
     port: 9000, origins: ["https://a.example", "https://b.example"],
   });
+});
+
+describe("telling visitors apart", () => {
+  const from = (headers: Record<string, string>, settings: { addressHeader?: string; proxies?: number }) =>
+    visitorAddress(new Headers(headers), "10.0.0.1", { addressHeader: null, proxies: 0, ...settings });
+
+  test("headers are ignored unless the settings say to trust them", () => {
+    expect(from({ "x-forwarded-for": "6.6.6.6", "fly-client-ip": "6.6.6.6" }, {})).toBe("10.0.0.1");
+  });
+
+  test("with proxies in front, only what they added is believed", () => {
+    const headers = { "x-forwarded-for": "6.6.6.6, 203.0.113.9, 198.51.100.2" };
+    expect(from(headers, { proxies: 1 })).toBe("198.51.100.2");
+    expect(from(headers, { proxies: 2 })).toBe("203.0.113.9");
+  });
+
+  test("a host's own header wins", () => {
+    expect(from({ "fly-client-ip": "203.0.113.9", "x-forwarded-for": "1.1.1.1" }, { addressHeader: "fly-client-ip", proxies: 1 })).toBe("203.0.113.9");
+  });
+
+  test("one IPv6 network counts as one place", () => {
+    expect(neighbourhood("2001:db8:1:2::1")).toBe("2001:db8:1:2::/64");
+    expect(neighbourhood("2001:0DB8:0001:0002:aaaa:bbbb:cccc:dddd")).toBe("2001:db8:1:2::/64");
+    expect(neighbourhood("2001:db8:1:3::1")).not.toBe(neighbourhood("2001:db8:1:2::1"));
+    expect(neighbourhood("::ffff:203.0.113.9")).toBe("203.0.113.9");
+    expect(neighbourhood("::1")).toBe("0:0:0:0::/64");
+  });
+
+  test("the server says what address it sees, so the settings can be checked", async () => {
+    expect(await (await fetch(`http://${url}/whoami`)).json()).toEqual({ address: "127.0.0.1" });
+  });
+});
+
+test("a full report file is set aside instead of growing for ever", async () => {
+  const file = join(folder, "small.jsonl");
+  await Bun.write(file, "x".repeat(300));
+  const reports = new ReportFile(file, 200);
+  const report = { time: 1, planet: "first-light", reason: "scam", reporter: { name: "A", token: "a" }, target: { name: "B", token: "b" }, chat: [] } as const;
+  const { warn } = console;
+  console.warn = () => {};
+  await Promise.all([reports.add({ ...report, chat: [] }), reports.add({ ...report, chat: [], time: 2 })]);
+  console.warn = warn;
+  expect(readFileSync(`${file}.old`, "utf8")).toHaveLength(300);
+  expect(readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line).time)).toEqual([1, 2]);
 });

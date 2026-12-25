@@ -44,6 +44,9 @@ export interface SessionOptions {
 
 const PING_EVERY_MS = 2_000;
 const RETRY_MS = [400, 1_000, 2_000, 4_000, 8_000];
+/** The server talks many times a second, so this much silence means the connection has died without saying so. */
+const SILENCE_SECONDS = 5;
+const CONNECT_SECONDS = 8;
 
 /** Your connection to one planet, and everything the browser knows about it. */
 export class Session {
@@ -66,6 +69,9 @@ export class Session {
   private lastButtons = 0;
   private lastPing = -Infinity;
   private closed = false;
+  private attempt = 0;
+  /** Seconds on screen since the server last said anything. Time with the page hidden doesn't count. */
+  private silence = 0;
   private readonly now: () => number;
 
   constructor(private readonly options: SessionOptions) {
@@ -89,6 +95,8 @@ export class Session {
   private open(attempt: number): void {
     const transport = this.options.connect();
     this.transport = transport;
+    this.attempt = attempt;
+    this.silence = 0;
     transport.onOpen = () => {
       const { spec, profile } = this.options;
       this.say({
@@ -97,10 +105,12 @@ export class Session {
       this.ping();
     };
     transport.onMessage = (data) => this.receive(data);
-    transport.onClose = (code) => this.dropped(code, attempt);
+    transport.onClose = (code) => this.dropped(code);
   }
 
-  private dropped(code: number, attempt: number): void {
+  private dropped(code: number): void {
+    const { attempt } = this;
+    this.transport?.close();
     this.transport = null;
     if (this.closed || this.status.is === "ended") return;
     // The server gave a reason, so trying again won't help.
@@ -143,6 +153,7 @@ export class Session {
   // --- What the server tells us ---
 
   private receive(data: string | ArrayBuffer): void {
+    this.silence = 0;
     if (typeof data !== "string") {
       const snapshot = decodeSnapshot(data);
       if (snapshot) this.applySnapshot(snapshot);
@@ -247,6 +258,9 @@ export class Session {
     readClock(this.clock, this.options.world.env, this.time.serverTime());
     this.others.advance(dt, this.now());
     if (this.now() - this.lastPing > PING_EVERY_MS) this.ping();
+    if (!this.transport) return;
+    this.silence += dt;
+    if (this.silence > (this.status.is === "playing" || this.status.is === "orbit" ? SILENCE_SECONDS : CONNECT_SECONDS)) this.dropped(1006);
   }
 
   /** Call 40 times a second with what's being pressed. Returns a shot if one was fired. */

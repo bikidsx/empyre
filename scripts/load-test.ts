@@ -1,7 +1,7 @@
 /**
  * Fills planets with real connections and measures what it costs.
  *
- *   MAX_PER_ADDRESS=5000 bun server/index.ts
+ *   MAX_PER_ADDRESS=5000 JOINS_PER_MINUTE=5000 bun server/index.ts
  *   bun scripts/load-test.ts [people] [seconds] [planet]
  */
 import { decodeSnapshot, encodeInputs } from "../shared/net/codec";

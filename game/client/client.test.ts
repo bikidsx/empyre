@@ -14,7 +14,7 @@ import { flattenForward } from "../../shared/math/sphere";
 import { Interpolator } from "./interpolation";
 import { Session, type Status } from "./session";
 import { TimeSync } from "./time-sync";
-import type { Transport } from "./transport";
+import { LocalTransport, type Transport } from "./transport";
 
 /** A server and any number of browsers sharing one pretend clock, with a slow network between them. */
 class Lab {
@@ -25,6 +25,8 @@ class Lab {
   readonly heard: ServerMessage[] = [];
   readonly links: { link: Link; transport: Transport }[] = [];
   refuse = false;
+  /** Connections open, but nothing ever comes of them. */
+  dead = false;
 
   constructor(readonly spec: PlanetSpec, private readonly latency = 0, private readonly jitter = 0, crowd = 0) {
     this.room = new PlanetRoom({ spec, now: () => this.time, crowd });
@@ -56,6 +58,10 @@ class Lab {
       this.queue.push({ at: up, run: () => this.room.receive(link, data) });
     };
     this.links.push({ link, transport });
+    if (this.dead) {
+      transport.send = () => {};
+      return transport;
+    }
     if (this.refuse) this.later(() => transport.onClose(1006), 10);
     else this.later(() => transport.onOpen(), this.latency);
     return transport;
@@ -195,6 +201,77 @@ describe("the connection", () => {
     expect(session.status.is).toBe("playing");
     expect(session.id).toBe(id);
     expect(distance(where, session.prediction.body.position)).toBeLessThan(4);
+  });
+
+  test("a connection that dies without a word is noticed and replaced", () => {
+    const lab = new Lab(canyon, 20);
+    const session = lab.join();
+    lab.run(1000, walk(session, 0, 0));
+    const { id } = session;
+    // The phone changed network. Nothing arrives any more, and nobody says so.
+    lab.links[0].transport.onMessage = () => {};
+    lab.run(4000, walk(session, 0, 0));
+    expect(session.status.is).toBe("playing");
+    lab.run(4000, walk(session, 0, 0));
+    expect(lab.links).toHaveLength(2);
+    expect(session.status.is).toBe("playing");
+    expect(session.id).toBe(id);
+  });
+
+  test("a server that never answers doesn't hang for ever", () => {
+    const lab = new Lab(canyon);
+    lab.dead = true;
+    const session = lab.join();
+    lab.run(9000, () => session.update(TICK_MS / 1000));
+    expect(session.status.is).toBe("reconnecting");
+    lab.run(70_000, () => session.update(TICK_MS / 1000));
+    expect(session.status).toMatchObject({ is: "ended", code: "lost" });
+  });
+
+  test("time with the page hidden isn't mistaken for a dead connection", () => {
+    const lab = new Lab(canyon, 20);
+    const session = lab.join();
+    lab.run(1000, walk(session, 0, 0));
+    lab.time += 60_000;
+    session.update(0.1);
+    expect(session.status.is).toBe("playing");
+  });
+
+  test("practising alone, you can walk away for an hour, and leaving stops the planet", async () => {
+    let time = 1_000_000;
+    const room = new PlanetRoom({ spec: canyon, now: () => time, idleLimits: false, crowd: 2 });
+    const transport = new LocalTransport(room);
+    const statuses: Status[] = [];
+    const session = new Session({
+      spec: canyon, world: room.world, connect: () => transport, now: () => time, onStatus: (s) => statuses.push(s),
+      profile: { name: "Ada", look: 0, token: "practice-token-for-ada" },
+    });
+    await Bun.sleep(60);
+    time += 60 * 60_000;
+    await Bun.sleep(80);
+    for (let i = 0; i < 41; i++) room.advance();
+    await Bun.sleep(5);
+    expect(session.status.is).toBe("playing");
+    session.close();
+    const { tick } = room;
+    await Bun.sleep(80);
+    expect(room.tick).toBe(tick);
+  });
+
+  test("a planet running in this browser stops when it sends you away", async () => {
+    const room = new PlanetRoom({ spec: canyon, crowd: 0 });
+    const session = new Session({
+      spec: canyon, world: room.world, connect: () => new LocalTransport(room),
+      profile: { name: "Ada", look: 0, token: "practice-token-for-ada" },
+    });
+    await Bun.sleep(40);
+    const [me] = room.residents.values();
+    me.link!.close(4002, "idle");
+    await Bun.sleep(5);
+    expect(session.status.is).toBe("ended");
+    const { tick } = room;
+    await Bun.sleep(80);
+    expect(room.tick).toBe(tick);
   });
 
   test("it gives up after several failures and says so plainly", () => {

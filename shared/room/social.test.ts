@@ -6,6 +6,7 @@ import { offset } from "../planet/layout";
 import { ACTION_IDS } from "../sim/actions";
 import { TICK_RATE } from "../sim/constants";
 import { testSpec, testWorld, timeAt } from "../sim/testing";
+import { SafetyBook } from "./safety";
 import type { Report } from "./social";
 import { opposite, TestRoom } from "./testing";
 
@@ -73,7 +74,7 @@ describe("actions", () => {
     expect(bo.link.last("ask")).toEqual({ t: "ask", from: ada.r.id, action: "hug" });
     t.run(10);
     expect(bo.r.action).toBeNull();
-    t.say(bo.link, { t: "reply", from: ada.r.id, yes: true });
+    t.say(bo.link, { t: "reply", from: ada.r.id, action: "hug", yes: true });
     expect(ada.r.action?.id).toBe("hug");
     expect(bo.r.action?.id).toBe("hug");
     // They end up face to face, close together, on the ground.
@@ -85,25 +86,37 @@ describe("actions", () => {
   test("no means no, and saying yes without being asked does nothing", () => {
     const { t, ada, bo } = pair();
     t.say(ada.link, { t: "act", action: "kiss", target: bo.r.id });
-    t.say(bo.link, { t: "reply", from: ada.r.id, yes: false });
+    t.say(bo.link, { t: "reply", from: ada.r.id, action: "kiss", yes: false });
     expect(ada.link.last("notice")?.text).toBe("Bo said no thanks.");
-    t.say(bo.link, { t: "reply", from: ada.r.id, yes: true });
+    t.say(bo.link, { t: "reply", from: ada.r.id, action: "kiss", yes: true });
     expect(ada.r.action).toBeNull();
     expect(bo.r.action).toBeNull();
+  });
+
+  test("a yes only counts for the question that was on screen", () => {
+    const { t, ada, bo } = pair();
+    t.say(ada.link, { t: "act", action: "high-five", target: bo.r.id });
+    // Bo is tapping yes to the high five as a second question arrives.
+    t.say(ada.link, { t: "act", action: "kiss", target: bo.r.id });
+    t.say(bo.link, { t: "reply", from: ada.r.id, action: "high-five", yes: true });
+    expect(ada.r.action).toBeNull();
+    expect(bo.r.action).toBeNull();
+    t.say(bo.link, { t: "reply", from: ada.r.id, action: "kiss", yes: true });
+    expect(bo.r.action?.id).toBe("kiss");
   });
 
   test("an unanswered question expires", () => {
     const { t, ada, bo } = pair();
     t.say(ada.link, { t: "act", action: "hug", target: bo.r.id });
     t.run(12 * TICK_RATE);
-    t.say(bo.link, { t: "reply", from: ada.r.id, yes: true });
+    t.say(bo.link, { t: "reply", from: ada.r.id, action: "hug", yes: true });
     expect(bo.r.action).toBeNull();
   });
 
   test("either person can walk away from a hug", () => {
     const { t, ada, bo } = pair();
     t.say(ada.link, { t: "act", action: "hug", target: bo.r.id });
-    t.say(bo.link, { t: "reply", from: ada.r.id, yes: true });
+    t.say(bo.link, { t: "reply", from: ada.r.id, action: "hug", yes: true });
     t.run(20);
     t.run(2, () => t.input(bo.link, { moveAmount: 1 }));
     expect(bo.r.action).toBeNull();
@@ -206,9 +219,116 @@ describe("staying safe", () => {
     expect(bo.link.all("chat")).toHaveLength(1);
   });
 
+  test("blocks last when the person who made them leaves and returns, and their list says so", () => {
+    const { t, ada, bo } = pair();
+    t.say(bo.link, { t: "block", target: ada.r.id, on: true });
+    expect(bo.link.last("blocked")).toEqual({ t: "blocked", ids: [ada.r.id] });
+    t.room.drop(bo.link);
+    t.run(14 * TICK_RATE);
+    const back = t.land("Bo");
+    expect(back.link.last("blocked")).toEqual({ t: "blocked", ids: [ada.r.id] });
+    t.say(ada.link, { t: "chat", text: "hey again" });
+    expect(back.link.last("chat")).toBeUndefined();
+    t.say(back.link, { t: "block", target: ada.r.id, on: false });
+    expect(back.link.last("blocked")).toEqual({ t: "blocked", ids: [] });
+  });
+
+  test("blocks follow you to other planets on the same server", () => {
+    const safety = new SafetyBook();
+    const [here, there] = [new TestRoom(haven, { safety }), new TestRoom(testSpec({}, "wild"), { safety })];
+    const [ada, bo] = [here.land("Ada"), here.land("Bo")];
+    here.say(bo.link, { t: "block", target: ada.r.id, on: true });
+    const bo2 = there.land("Bo");
+    const ada2 = there.land("Ada");
+    expect(bo2.link.last("blocked")).toEqual({ t: "blocked", ids: [ada2.r.id] });
+    there.say(ada2.link, { t: "chat", text: "found you" });
+    expect(bo2.link.last("chat")).toBeUndefined();
+  });
+
+  test("someone you blocked can't reach you with gestures either", () => {
+    const { t, ada, bo } = pair();
+    const cy = t.land("Cy");
+    t.say(bo.link, { t: "block", target: ada.r.id, on: true });
+    t.say(ada.link, { t: "act", action: "laugh", target: undefined });
+    expect(cy.link.last("acted")).toBeDefined();
+    expect(bo.link.last("acted")).toBeUndefined();
+  });
+
+  test("saying something vile and leaving doesn't get you out of a report", () => {
+    const { t, ada, bo, reports } = pair();
+    const { id } = ada.r;
+    t.say(ada.link, { t: "chat", text: "something nasty" });
+    t.room.drop(ada.link);
+    t.run(14 * TICK_RATE);
+    expect(t.room.residents.has(id)).toBe(false);
+    t.say(bo.link, { t: "report", target: id, reason: "hate" });
+    expect(reports[0]).toMatchObject({ target: { name: "Ada" } });
+    const back = t.join("Ada");
+    t.say(back, { t: "chat", text: "me again" });
+    expect(bo.link.all("chat")).toHaveLength(1);
+  });
+
+  test("a number that now belongs to someone new never points at the old person", () => {
+    const { t, ada, bo, reports } = pair();
+    const { id } = ada.r;
+    t.room.remove(ada.r);
+    // Ids go round after 250.
+    let cy = t.land("Cy");
+    while (cy.r.id !== id) {
+      t.room.remove(cy.r);
+      cy = t.land("Cy");
+    }
+    t.say(bo.link, { t: "report", target: id, reason: "hate" });
+    expect(reports[0].target.name).toBe("Cy");
+  });
+
+  test("being muted lasts through leaving and coming back", () => {
+    const { t, ada, bo } = pair();
+    const reporters = [bo, t.land("Cy"), t.land("Di")];
+    t.time += 3 * 60_000;
+    for (const { link } of reporters) t.say(link, { t: "report", target: ada.r.id, reason: "hate" });
+    t.room.remove(ada.r);
+    const back = t.join("Ada");
+    const ed = t.land("Ed");
+    t.say(back, { t: "chat", text: "hello?" });
+    expect(ed.link.last("chat")).toBeUndefined();
+    t.time += 16 * 60_000;
+    t.say(back, { t: "chat", text: "sorry about that" });
+    expect(ed.link.last("chat")?.text).toBe("sorry about that");
+  });
+
+  test("one person with several tabs can't mute anyone", () => {
+    const { t, ada } = pair();
+    const tabs = ["Cy", "Di", "Ed", "Flo"].map((name) => t.land(name));
+    for (const { link } of tabs) link.source = "203.0.113.7";
+    t.time += 3 * 60_000;
+    for (const { link } of tabs) t.say(link, { t: "report", target: ada.r.id, reason: "hate" });
+    t.say(ada.link, { t: "chat", text: "still here" });
+    expect(ada.link.last("chat")?.text).toBe("still here");
+  });
+
+  test("dropping in just to report someone is noted, but doesn't mute them", () => {
+    const { t, ada, reports } = pair();
+    for (const name of ["Cy", "Di", "Ed"]) t.say(t.land(name).link, { t: "report", target: ada.r.id, reason: "hate" });
+    expect(reports).toHaveLength(3);
+    t.say(ada.link, { t: "chat", text: "still here" });
+    expect(ada.link.last("chat")?.text).toBe("still here");
+  });
+
+  test("leaving and returning doesn't refill your reports", () => {
+    const { t, ada, reports } = pair();
+    for (let i = 0; i < 12; i++) {
+      const cy = t.land("Cy");
+      t.say(cy.link, { t: "report", target: ada.r.id, reason: "scam" });
+      t.room.remove(cy.r);
+    }
+    expect(reports).toHaveLength(5);
+  });
+
   test("three different reporters mute someone, one angry person can't", () => {
     const { t, ada, bo } = pair();
     const others = ["Cy", "Di"].map((name) => t.land(name));
+    t.time += 3 * 60_000;
     for (let i = 0; i < 4; i++) t.say(bo.link, { t: "report", target: ada.r.id, reason: "hate" });
     t.say(ada.link, { t: "chat", text: "still talking" });
     expect(others[0].link.last("chat")?.text).toBe("still talking");

@@ -74,6 +74,8 @@ export interface Arms {
   active: number;
   /** Seconds until the next shot is allowed. */
   cooldown: number;
+  /** The same for the gun that isn't in your hand, so swapping away and back gains nothing. */
+  otherCooldown: number;
   /** Seconds of reload left. */
   reload: number;
   /** 0 to 1. Grows with continuous fire and widens the spread. */
@@ -92,7 +94,7 @@ export function freshGun(id: WeaponId): Gun {
 }
 
 export const createArms = (): Arms => ({
-  guns: [freshGun("sidearm")], active: 0, cooldown: 0, reload: 0, heat: 0, swapHeld: false, shots: 0,
+  guns: [freshGun("sidearm")], active: 0, cooldown: 0, otherCooldown: 0, reload: 0, heat: 0, swapHeld: false, shots: 0,
 });
 
 export function copyArms(out: Arms, from: Arms): Arms {
@@ -106,13 +108,16 @@ export const activeGun = (arms: Arms): Gun => arms.guns[arms.active];
 /** Advances the guns one step. Returns the weapon fired this step, if any. */
 export function stepArms(arms: Arms, buttons: number, dt: number, mayFire: boolean): WeaponId | null {
   arms.cooldown = Math.max(-dt, arms.cooldown - dt);
+  arms.otherCooldown = Math.max(0, arms.otherCooldown - dt);
   arms.heat = Math.max(0, arms.heat - dt * 1.6);
 
   const swap = (buttons & Button.Swap) !== 0;
   if (swap && !arms.swapHeld && arms.guns.length > 1) {
     arms.active = (arms.active + 1) % arms.guns.length;
     arms.reload = 0;
-    arms.cooldown = SWAP_SECONDS;
+    const waiting = Math.max(0, arms.cooldown);
+    arms.cooldown = Math.max(SWAP_SECONDS, arms.otherCooldown);
+    arms.otherCooldown = waiting;
   }
   arms.swapHeld = swap;
 
@@ -152,7 +157,8 @@ function dropEmptyGun(arms: Arms): void {
   else arms.guns[0] = freshGun("sidearm");
   arms.active = 0;
   arms.reload = 0;
-  arms.cooldown = SWAP_SECONDS;
+  arms.cooldown = Math.max(SWAP_SECONDS, arms.otherCooldown);
+  arms.otherCooldown = 0;
 }
 
 /**
@@ -173,6 +179,7 @@ export function takeGun(arms: Arms, id: WeaponId): boolean {
   if (arms.guns.length < MAX_GUNS) {
     arms.guns.push(fresh);
     arms.active = arms.guns.length - 1;
+    arms.otherCooldown = Math.max(0, arms.cooldown);
   } else {
     arms.guns[arms.active] = fresh;
   }

@@ -154,7 +154,7 @@ export interface Snapshot {
 }
 
 const SNAPSHOT_HEADER = 11;
-const SELF_BYTES = 53;
+const SELF_BYTES = 56;
 const HOP_BYTES = 32;
 const GUN_BYTES = 4;
 /** Stands for "never runs out". */
@@ -253,7 +253,7 @@ function writeSelf(view: DataView, at: number, self: SelfView, hopping: boolean)
   view.setUint16(at + 48, arms.shots);
   view.setUint8(at + 50, arms.active);
   view.setUint8(at + 51, arms.guns.length);
-  view.setUint8(at + 52, 0);
+  view.setFloat32(at + 52, arms.otherCooldown);
   at += SELF_BYTES;
   if (hopping) {
     view.setFloat32(at, body.hopTime);
@@ -291,6 +291,7 @@ function readSelf(view: DataView, cursor: { at: number }): SelfView {
       guns: [],
       active: view.getUint8(at + 50),
       cooldown: view.getFloat32(at + 36),
+      otherCooldown: view.getFloat32(at + 52),
       reload: view.getFloat32(at + 40),
       heat: view.getFloat32(at + 44),
       swapHeld: (flags & SelfFlag.SwapHeld) !== 0,

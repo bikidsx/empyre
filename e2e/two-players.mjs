@@ -8,43 +8,9 @@
  * Set SITE to test somewhere else, and SHOTS to a folder to keep screenshots.
  */
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
+import { createChecks, launch, open, SITE } from "./helpers.mjs";
 
-// Finds Playwright whether it's installed in the project or for the whole machine.
-const { chromium } = createRequire(import.meta.url)("playwright");
-
-const SITE = process.env.SITE ?? "http://localhost:3000";
-const { SHOTS } = process.env;
-const problems = [];
-const started = Date.now();
-
-async function check(name, run) {
-  const from = Date.now();
-  try {
-    await run();
-    console.log(`✓ ${name} (${Date.now() - from} ms)`);
-  } catch (error) {
-    problems.push(name);
-    console.log(`✗ ${name}\n    ${String(error.message).split("\n").slice(0, 6).join("\n    ")}`);
-  }
-}
-
-async function open(browser, name, phone) {
-  const context = await browser.newContext(phone
-    ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 }
-    : { viewport: { width: 1000, height: 640 } });
-  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: SITE }).catch(() => {});
-  const page = await context.newPage();
-  page.on("pageerror", (error) => problems.push(`${name}: ${error.message}`));
-  page.on("console", (message) => {
-    if (message.type() === "error") problems.push(`${name}: ${message.text().slice(0, 200)}`);
-  });
-  const shot = async (label) => {
-    if (SHOTS) await page.screenshot({ path: `${SHOTS}/e2e-${name}-${label}.png` });
-  };
-  const hud = () => page.evaluate(() => window.empyre.hud.get());
-  return { name, page, shot, hud };
-}
+const { check, finish, problems } = createChecks();
 
 /** From the title to standing on a planet, the way a new person does it. */
 async function arrive({ page, name, shot }, path) {
@@ -70,11 +36,8 @@ const idOf = async (from, name) => {
 };
 
 (async () => {
-  const browser = await chromium.launch({
-    args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--mute-audio"],
-  });
-  const [ada, bo] = await Promise.all([open(browser, "Ada", false), open(browser, "Bo", true)]);
-  for (const { page } of [ada, bo]) page.setDefaultTimeout(20_000);
+  const browser = await launch();
+  const [ada, bo] = await Promise.all([open(browser, problems, "Ada", false), open(browser, problems, "Bo", true)]);
 
   await check("both people get from the title to the planet", () => Promise.all([arrive(ada, "/p/first-light"), arrive(bo, "/p/first-light")]));
   const boId = await idOf(ada, "Bo");
@@ -151,10 +114,29 @@ const idOf = async (from, name) => {
     await menu.waitFor({ state: "hidden" });
   });
 
-  await check("leaving goes back to the planets, and others are told", async () => {
+  await check("Back opens the menu first, then leaves, and others are told", async () => {
     await bo.page.evaluate((id) => window.empyre.block(id, false), adaId);
+    await ada.page.waitForTimeout(150);
+    await ada.page.evaluate(() => window.empyre.say("right, I’m off"));
+    await bo.page.getByRole("log").getByText("right, I’m off").waitFor();
     await ada.page.goBack();
-    await ada.page.getByRole("heading", { name: "First Light" }).waitFor();
+    await ada.page.getByRole("dialog", { name: "Menu" }).waitFor();
+    assert.equal(new URL(ada.page.url()).pathname, "/p/first-light");
+    await ada.page.goBack();
+    await ada.page.getByRole("button", { name: "Make your own" }).waitFor();
+    assert.equal(new URL(ada.page.url()).pathname, "/");
+    await bo.page.getByRole("log").getByText("Ada left").waitFor();
+  });
+
+  await check("someone who has left can still be reported from what they said", async () => {
+    await bo.page.getByRole("button", { name: "Chat" }).click();
+    await bo.page.getByRole("log").getByRole("button", { name: "Ada" }).first().click();
+    const card = bo.page.getByRole("region", { name: "Ada" });
+    await card.getByText("They’ve left.").waitFor();
+    await bo.shot("gone");
+    await card.getByRole("button", { name: "Report" }).click();
+    await card.getByRole("button", { name: "Scam or spam" }).click();
+    await bo.page.waitForFunction(() => window.empyre.hud.get().chat.some((line) => line.text.startsWith("Reported.")));
   });
 
   await check("a planet made in the Mixer opens from its link", async () => {
@@ -183,7 +165,5 @@ const idOf = async (from, name) => {
   });
 
   await browser.close();
-  const real = problems.filter((p) => !/404|Failed to load resource/.test(p));
-  console.log(real.length ? `\n${real.length} problems:\n${real.join("\n")}` : `\nEverything passed in ${Math.round((Date.now() - started) / 1000)} s`);
-  process.exit(real.length ? 1 : 0);
+  finish();
 })();

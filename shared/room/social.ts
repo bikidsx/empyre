@@ -8,6 +8,7 @@ import { knock, startHop } from "../sim/movement";
 import { checkChat } from "./moderation";
 import type { Resident } from "./resident";
 import type { PlanetRoom } from "./room";
+import type { SafetyBook } from "./safety";
 
 export interface Report {
   time: number;
@@ -28,9 +29,10 @@ interface Question {
 
 const QUESTION_SECONDS = 10;
 const CHAT_KEPT = 60;
-const REPORTS_TO_MUTE = 3;
-const REPORT_WINDOW_MS = 15 * 60_000;
-const MUTE_MS = 15 * 60_000;
+/** How long you can still report someone after they've gone. */
+const GONE_KEPT_MS = 5 * 60_000;
+/** A report counts towards a mute once the reporter has been around this long, so nobody can drop in just to silence someone. */
+const REGULAR_AFTER_MS = 2 * 60_000;
 /** Moving ends an action, but not in the first moments, while the key that started it may still be down. */
 const SETTLE_TICKS = 14;
 
@@ -38,16 +40,20 @@ const SETTLE_TICKS = 14;
 export class Social {
   private readonly chat: Report["chat"] = [];
   private readonly questions: Question[] = [];
-  /** Who has reported each token lately. */
-  private readonly reports = new Map<string, { by: string; time: number }[]>();
+  /** People who left a moment ago, by the id they had. */
+  private readonly gone = new Map<number, { name: string; token: string; at: number }>();
 
-  constructor(private readonly room: PlanetRoom, private readonly onReport: (report: Report) => void) {}
+  constructor(
+    private readonly room: PlanetRoom,
+    private readonly safety: SafetyBook,
+    private readonly onReport: (report: Report) => void,
+  ) {}
 
   handle(from: Resident, message: ClientMessage): void {
     switch (message.t) {
       case "chat": return this.say(from, message.text);
       case "act": return this.act(from, message.action, message.target);
-      case "reply": return this.reply(from, message.from, message.yes);
+      case "reply": return this.reply(from, message.from, message.action, message.yes);
       case "hop": return this.hop(from, message.target);
       case "block": return this.block(from, message.target, message.on);
       case "report": return this.report(from, message.target, message.reason);
@@ -58,8 +64,9 @@ export class Social {
 
   private say(from: Resident, raw: string): void {
     const now = this.room.now();
-    if (now < from.mutedUntil) {
-      const minutes = Math.ceil((from.mutedUntil - now) / 60_000);
+    const mutedUntil = this.safety.mutedUntil(from.token);
+    if (now < mutedUntil) {
+      const minutes = Math.ceil((mutedUntil - now) / 60_000);
       from.tell({ t: "notice", text: `You can’t chat for another ${minutes} min, because several people reported you.` });
       return;
     }
@@ -75,15 +82,18 @@ export class Social {
     }
     this.chat.push({ time: now, name: from.name, token: from.token, text: checked.text });
     if (this.chat.length > CHAT_KEPT) this.chat.shift();
-    this.tellThoseNotBlocking(from, { t: "chat", from: from.id, text: checked.text });
+    this.tellThoseNotBlocking([from], { t: "chat", from: from.id, text: checked.text });
   }
 
-  private tellThoseNotBlocking(from: Resident, message: Parameters<Resident["tell"]>[0]): void {
-    for (const r of this.room.residents.values()) if (!r.blocked.has(from.token)) r.tell(message);
+  /** Everyone except people who have blocked any of those involved. */
+  private tellThoseNotBlocking(involved: Resident[], message: Parameters<Resident["tell"]>[0]): void {
+    for (const r of this.room.residents.values()) {
+      if (!involved.some((other) => this.safety.hasBlocked(r.token, other.token))) r.tell(message);
+    }
   }
 
   private apart(a: Resident, b: Resident): boolean {
-    return a.blocked.has(b.token) || b.blocked.has(a.token);
+    return this.safety.apart(a.token, b.token);
   }
 
   // --- Actions ---
@@ -95,7 +105,7 @@ export class Social {
     if (!action.pair) {
       if (!from.body.grounded) return;
       this.begin(from, action, null);
-      room.broadcast({ t: "acted", from: from.id, to: null, action: id });
+      this.tellThoseNotBlocking([from], { t: "acted", from: from.id, to: null, action: id });
       return;
     }
 
@@ -110,15 +120,15 @@ export class Social {
       this.questions.push({ from: from.id, to: target.id, action: id, expires: room.tick + QUESTION_SECONDS * TICK_RATE });
       target.tell({ t: "ask", from: from.id, action: id });
       from.tell({ t: "notice", text: `Asked ${target.name}.` });
-      if (target.brain) this.reply(target, from.id, true);
+      if (target.isBot) this.reply(target, from.id, id, true);
       return;
     }
     if (from.slapLimit.allow(room.now())) this.slap(from, target);
   }
 
-  private reply(target: Resident, fromId: number, yes: boolean): void {
+  private reply(target: Resident, fromId: number, asked: ActionId, yes: boolean): void {
     const { room } = this;
-    const question = this.questions.find((q) => q.from === fromId && q.to === target.id);
+    const question = this.questions.find((q) => q.from === fromId && q.to === target.id && q.action === asked);
     if (!question) return;
     this.dropQuestions((q) => q === question);
     const from = room.residents.get(fromId);
@@ -136,7 +146,7 @@ export class Social {
     this.bringTogether(from, target, PAIR_GAP[action.id] ?? 1);
     this.begin(from, action, target);
     this.begin(target, action, from);
-    room.broadcast({ t: "acted", from: from.id, to: target.id, action: action.id });
+    this.tellThoseNotBlocking([from, target], { t: "acted", from: from.id, to: target.id, action: action.id });
   }
 
   private slap(from: Resident, target: Resident): void {
@@ -148,7 +158,7 @@ export class Social {
     target.action = { id: "slapped", since: room.tick, until: room.tick + TICK_RATE, partner: null };
     target.facing = scale(vec3(), away, -1);
     knock(target.body, addScaled(scale(vec3(), away, 3.2), scale(vec3(), away, 3.2), target.up, 2.4));
-    room.broadcast({ t: "acted", from: from.id, to: target.id, action: "slap" });
+    this.tellThoseNotBlocking([from, target], { t: "acted", from: from.id, to: target.id, action: "slap" });
   }
 
   /** Stands two people face to face, meeting halfway. */
@@ -196,7 +206,9 @@ export class Social {
   step(): void {
     const { room } = this;
     for (const r of room.residents.values()) if (r.action && room.tick >= r.action.until) this.stopAction(r);
-    if (room.tick % 40 === 0) this.dropQuestions((q) => room.tick >= q.expires);
+    if (room.tick % 40 !== 0) return;
+    this.dropQuestions((q) => room.tick >= q.expires);
+    for (const [id, { at }] of this.gone) if (room.now() - at > GONE_KEPT_MS) this.gone.delete(id);
   }
 
   private dropQuestions(match: (q: Question) => boolean): void {
@@ -227,25 +239,38 @@ export class Social {
 
   // --- Safety ---
 
+  /** Someone here, or who left in the last few minutes. */
+  private find(id: number): { name: string; token: string } | undefined {
+    const here = this.room.residents.get(id);
+    return here ? (here.isBot ? undefined : here) : this.gone.get(id);
+  }
+
   private block(from: Resident, targetId: number, on: boolean): void {
-    const target = this.room.residents.get(targetId);
-    if (!target || target === from) return;
+    const target = this.find(targetId);
+    if (!target || target.token === from.token) return;
+    this.safety.block(from.token, target.token, on);
     if (on) {
-      from.blocked.add(target.token);
-      if (from.action?.partner === target.id) this.stopAction(from);
-      this.dropQuestions((q) => (q.from === target.id && q.to === from.id) || (q.from === from.id && q.to === target.id));
-    } else {
-      from.blocked.delete(target.token);
+      if (from.action?.partner === targetId) this.stopAction(from);
+      this.dropQuestions((q) => (q.from === targetId && q.to === from.id) || (q.from === from.id && q.to === targetId));
     }
+    this.listBlocked(from);
+  }
+
+  private listBlocked(r: Resident): void {
+    const ids = [...this.room.residents.values()].filter((other) => this.safety.hasBlocked(r.token, other.token)).map((other) => other.id);
+    for (const [id, { token }] of this.gone) if (this.safety.hasBlocked(r.token, token)) ids.push(id);
+    r.tell({ t: "blocked", ids });
   }
 
   private report(from: Resident, targetId: number, reason: ReportReason): void {
-    const { room } = this;
-    const target = room.residents.get(targetId);
+    const { room, safety } = this;
+    const target = this.find(targetId);
     const now = room.now();
-    if (!target || target === from) return;
-    if (!from.reportLimit.allow(now)) {
-      from.tell({ t: "notice", text: "You’ve sent several reports already. We’ll look at those first." });
+    if (!target || target.token === from.token) return;
+    const source = from.link?.source ?? from.token;
+    if (!safety.mayReport(source, now)) {
+      this.block(from, targetId, true);
+      from.tell({ t: "notice", text: `You’ve sent several reports already. We’ll look at those first. You won’t see ${target.name}’s messages any more.` });
       return;
     }
     this.onReport({
@@ -256,16 +281,26 @@ export class Social {
     });
     this.block(from, targetId, true);
     from.tell({ t: "notice", text: `Reported. You won’t see ${target.name}’s messages any more.` });
+    if (now - from.landedAt >= REGULAR_AFTER_MS) safety.reported(target.token, from.token, source, now);
+  }
 
-    // Several different people reporting someone quiets them until a person can look.
-    const recent = (this.reports.get(target.token) ?? []).filter((r) => now - r.time < REPORT_WINDOW_MS && r.by !== from.token);
-    recent.push({ by: from.token, time: now });
-    this.reports.set(target.token, recent);
-    if (recent.length >= REPORTS_TO_MUTE && !target.isBot) target.mutedUntil = now + MUTE_MS;
+  // --- Coming and going ---
+
+  /** Tells people who blocked this person before that it's them again. */
+  arrived(r: Resident): void {
+    this.gone.delete(r.id);
+    if (r.isBot) return;
+    for (const other of this.room.residents.values()) if (this.safety.hasBlocked(other.token, r.token)) this.listBlocked(other);
+  }
+
+  /** Tells someone who just landed which people here they've blocked before. */
+  greet(r: Resident): void {
+    this.listBlocked(r);
   }
 
   forget(r: Resident): void {
     this.stopAction(r);
     this.dropQuestions((q) => q.from === r.id || q.to === r.id);
+    if (!r.isBot) this.gone.set(r.id, { name: r.name, token: r.token, at: this.room.now() });
   }
 }

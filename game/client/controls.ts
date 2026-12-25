@@ -2,7 +2,7 @@ import { clamp } from "../../shared/math/vec3";
 import { Button } from "../../shared/sim/constants";
 
 /** Something pressed once, handled by the game or the screens around it. */
-export type Press = "chat" | "actions" | "scores-on" | "scores-off" | "menu" | "person" | "wave";
+export type Press = "chat" | "actions" | "scores-on" | "scores-off" | "menu" | "person" | "wave" | "dismiss";
 
 export interface ControlSettings {
   /** 0.2 to 3. */
@@ -22,8 +22,9 @@ const SPRINT_AT = 0.92;
 const HELD_KEYS: Record<string, number> = {
   Space: Button.Jump, ShiftLeft: Button.Sprint, ShiftRight: Button.Sprint, KeyR: Button.Reload, KeyQ: Button.Swap, KeyF: Button.Fire, KeyC: Button.Focus,
 };
+const MOVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowLeft", "ArrowDown", "ArrowRight"]);
 const PRESSES: Record<string, Press> = {
-  Enter: "chat", KeyT: "chat", KeyG: "actions", KeyE: "person", KeyV: "wave",
+  Escape: "menu", Enter: "chat", KeyT: "chat", KeyG: "actions", KeyE: "person", KeyV: "wave",
 };
 
 export interface Stick {
@@ -54,7 +55,12 @@ export class Controls {
   enabled = false;
 
   private readonly keys = new Set<string>();
-  private held = 0;
+  /** On-screen buttons, by the finger holding each one down. */
+  private readonly fingers = new Map<number, number>();
+  /** Fire and Focus from the mouse. */
+  private clicked = 0;
+  /** False from capturing the mouse until its buttons are up, so the click that captures it doesn't fire. */
+  private mouseReady = false;
   /** Buttons tapped since the last step, so a quick tap is never missed. */
   private tapped = 0;
   private turnX = 0;
@@ -62,6 +68,10 @@ export class Controls {
   private stickPointer = -1;
   /** The browser wouldn't hand over the mouse, so dragging turns the view instead. */
   private refused = false;
+  /** They clicked to capture the mouse, so a refusal is worth telling them about. */
+  private asked = false;
+  /** A panel took the mouse away. Take it back when the panel closes. */
+  private hadMouse = false;
   private readonly lookPointers = new Map<number, { x: number; y: number }>();
   private readonly downs = new Map<number, { x: number; y: number; at: number }>();
   private readonly undo: (() => void)[] = [];
@@ -71,9 +81,17 @@ export class Controls {
     this.listen(window, "keyup", (event) => this.keyUp(event as KeyboardEvent));
     this.listen(window, "blur", () => this.release());
     this.listen(document, "pointerlockchange", () => {
-      if (!this.locked && !this.touch && this.enabled) this.onPress("menu");
+      this.clicked = 0;
+      this.mouseReady = false;
+      if (this.locked) this.refused = false;
+      else if (!this.touch && this.enabled) {
+        this.hadMouse = true;
+        this.onPress("menu");
+      }
     });
-    this.listen(document, "pointerlockerror", () => void (this.refused = true));
+    this.listen(document, "pointerlockerror", () => this.lockFailed());
+    // Phones start their own gestures from the edges, such as Back, right where the stick is.
+    this.listen(surface, "touchstart", (event) => event.preventDefault());
     this.listen(surface, "pointerdown", (event) => this.pointerDown(event as PointerEvent));
     this.listen(window, "pointermove", (event) => this.pointerMove(event as PointerEvent));
     this.listen(window, "pointerup", (event) => this.pointerUp(event as PointerEvent));
@@ -103,17 +121,17 @@ export class Controls {
       if (!event.repeat) this.onPress("scores-on");
       return;
     }
-    if (!this.enabled || event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
+    if (!this.enabled || event.ctrlKey || event.metaKey || event.altKey) return;
     const press = PRESSES[event.code];
+    const button = HELD_KEYS[event.code];
+    // Repeats too, or holding Space would press whichever button on the page was used last.
+    if (press || button !== undefined || MOVE_KEYS.has(event.code)) event.preventDefault();
+    if (event.repeat) return;
     if (press) {
-      event.preventDefault();
       this.onPress(press);
       return;
     }
-    if (HELD_KEYS[event.code] !== undefined) {
-      if (event.code === "Space") event.preventDefault();
-      this.tapped |= HELD_KEYS[event.code];
-    }
+    if (button !== undefined) this.tapped |= button;
     this.keys.add(event.code);
     this.readKeys();
   }
@@ -134,7 +152,10 @@ export class Controls {
   // --- Mouse and touch ---
 
   private pointerDown(event: PointerEvent): void {
-    if (!this.enabled) return;
+    if (!this.enabled) {
+      this.onPress("dismiss");
+      return;
+    }
     if (event.pointerType === "touch") {
       event.preventDefault();
       this.downs.set(event.pointerId, { x: event.clientX, y: event.clientY, at: event.timeStamp });
@@ -150,14 +171,35 @@ export class Controls {
     }
     this.touch = false;
     if (!this.locked) {
-      // Some embedded pages don't allow capturing the mouse. Dragging still works there.
-      const refuse = () => void (this.refused = true);
-      if (!this.surface.requestPointerLock) refuse();
-      else (this.surface.requestPointerLock() as Promise<void> | undefined)?.catch?.(refuse);
+      this.capture(true);
       this.startLook(event);
       return;
     }
-    this.press(event.button === 2 ? Button.Focus : Button.Fire);
+    this.mouseReady = true;
+    this.readMouse(event);
+  }
+
+  /** Asks for the mouse. Some embedded pages don't allow it. Dragging still works there. */
+  private capture(asked: boolean): void {
+    this.asked = asked;
+    if (!this.surface.requestPointerLock) this.lockFailed();
+    else (this.surface.requestPointerLock() as Promise<void> | undefined)?.catch?.(() => this.lockFailed());
+  }
+
+  private lockFailed(): void {
+    if (this.asked) this.refused = true;
+  }
+
+  /**
+   * Browsers announce only the first mouse button going down and the last one
+   * coming up. The rest arrive as movement, so check all of them every time.
+   */
+  private readMouse(event: PointerEvent): void {
+    if (event.buttons === 0) this.mouseReady = true;
+    if (!this.mouseReady || !this.locked || !this.enabled) return;
+    const now = (event.buttons & 1 ? Button.Fire : 0) | (event.buttons & 2 ? Button.Focus : 0);
+    this.tapped |= now & ~this.clicked;
+    this.clicked = now;
   }
 
   startLook(event: { pointerId: number; clientX: number; clientY: number }): void {
@@ -166,6 +208,7 @@ export class Controls {
 
   private pointerMove(event: PointerEvent): void {
     if (this.locked && event.pointerType !== "touch") {
+      this.readMouse(event);
       this.turn(event.movementX * MOUSE_RADIANS, event.movementY * MOUSE_RADIANS);
       return;
     }
@@ -195,12 +238,13 @@ export class Controls {
       this.readKeys();
     }
     this.lookPointers.delete(event.pointerId);
+    this.fingers.delete(event.pointerId);
     const down = this.downs.get(event.pointerId);
     this.downs.delete(event.pointerId);
     if (down && event.type === "pointerup" && event.timeStamp - down.at < 240 && Math.hypot(event.clientX - down.x, event.clientY - down.y) < 12) {
       this.onTap(event.clientX, event.clientY);
     }
-    if (event.pointerType !== "touch") this.lift(event.button === 2 ? Button.Focus : Button.Fire);
+    if (event.pointerType !== "touch") this.readMouse(event);
   }
 
   private turn(x: number, y: number): void {
@@ -210,13 +254,10 @@ export class Controls {
 
   // --- For the on-screen buttons and the game loop ---
 
-  press(button: number): void {
-    this.held |= button;
+  /** Holds a button until that finger lifts, wherever on the page it does. */
+  press(button: number, finger: number): void {
+    this.fingers.set(finger, button);
     this.tapped |= button;
-  }
-
-  lift(button: number): void {
-    this.held &= ~button;
   }
 
   /** Turning since the last call, in radians. */
@@ -228,8 +269,9 @@ export class Controls {
 
   /** Buttons for this step, including anything tapped and released since the last one. */
   takeButtons(): number {
-    let buttons = this.held | this.tapped;
+    let buttons = this.clicked | this.tapped;
     this.tapped = 0;
+    for (const button of this.fingers.values()) buttons |= button;
     for (const [code, button] of Object.entries(HELD_KEYS)) if (this.keys.has(code)) buttons |= button;
     if (this.stick && Math.hypot(this.moveX, this.moveY) > SPRINT_AT) buttons |= Button.Sprint;
     return this.enabled ? buttons : 0;
@@ -243,13 +285,21 @@ export class Controls {
     if (this.enabled === enabled) return;
     this.enabled = enabled;
     this.release();
-    if (!enabled && this.locked) document.exitPointerLock();
+    if (!enabled && this.locked) {
+      this.hadMouse = true;
+      document.exitPointerLock();
+    } else if (enabled && this.hadMouse) {
+      this.hadMouse = false;
+      this.capture(false);
+    }
   }
 
   /** Lets go of everything, for example when the window loses focus. */
   release(): void {
     this.keys.clear();
-    this.held = this.tapped = 0;
+    this.fingers.clear();
+    this.clicked = this.tapped = 0;
+    this.mouseReady = false;
     this.moveX = this.moveY = 0;
     this.stick = null;
     this.stickPointer = -1;

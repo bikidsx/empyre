@@ -2,7 +2,7 @@ import { Vector3 } from "three";
 import { flattenForward } from "../../shared/math/sphere";
 import { addScaled, copy, cross, distance, dot, length, normalize, scale, sub, vec3, type Vec3 } from "../../shared/math/vec3";
 import { Flag } from "../../shared/net/codec";
-import type { ReportReason, ServerMessage } from "../../shared/net/messages";
+import type { Person, ReportReason, ServerMessage } from "../../shared/net/messages";
 import { OFFICIAL_PLANETS, type PlanetSpec } from "../../shared/planet/catalog";
 import { createClock, localHour, nextLightChange, readClock, sunHeight, TOWN, weatherStrength, type Clock } from "../../shared/planet/clock";
 import { offset } from "../../shared/planet/layout";
@@ -27,7 +27,7 @@ import { Director, orbitShot, portraitShot, titleShot } from "./director";
 import { createHud, type ChatLine, type Hud, type Screen } from "./hud";
 import { Interpolator, type Seen } from "./interpolation";
 import { Labels, type LabelInput } from "./labels";
-import { guessQuality, Pacer } from "./pacer";
+import { guessQuality, Pacer, type Pace } from "./pacer";
 import { Rig, type Sighting } from "./people";
 import type { Fired } from "./prediction";
 import { Session, type Profile, type Status } from "./session";
@@ -114,6 +114,10 @@ export class Game {
   private buttons = 0;
   private cometTime = 0;
   private readonly blocked = new Set<number>();
+  /** People who left a little while ago, so they can still be blocked or reported. */
+  private readonly departed = new Map<number, Person>();
+  /** A new picture quality, put in place just before the next frame is drawn. */
+  private nextPace: Pace | null = null;
   private readonly rows = new Map<number, number>();
   private landed = false;
   private respawnAt = 0;
@@ -124,6 +128,7 @@ export class Game {
   private bloodMoon = false;
   private demoAction: { id: ActionId; until: number } | null = null;
   private readonly watchVisibility = () => this.sound.setPaused(document.hidden);
+  private readonly touched = () => this.sound.nudge();
 
   constructor(private readonly parts: GameParts, private settings: GameSettings) {
     this.stage = new Stage(parts.canvas);
@@ -140,6 +145,7 @@ export class Game {
     // Open just before sunset, so the lights are about to come on.
     this.titleTime = (3 + 0.69 - this.world.env.dayOffset) * this.world.env.dayLength;
     document.addEventListener("visibilitychange", this.watchVisibility);
+    for (const type of ["pointerdown", "pointerup", "keydown"]) addEventListener(type, this.touched, true);
   }
 
   start(): void {
@@ -158,6 +164,7 @@ export class Game {
     this.running = false;
     cancelAnimationFrame(this.frameHandle);
     document.removeEventListener("visibilitychange", this.watchVisibility);
+    for (const type of ["pointerdown", "pointerup", "keydown"]) removeEventListener(type, this.touched, true);
     this.session?.close();
     this.controls.dispose();
     this.labels.clear();
@@ -174,9 +181,7 @@ export class Game {
     const level = this.settings.quality === "auto"
       ? guessQuality({ touch: matchMedia("(pointer: coarse)").matches, cores: nav.hardwareConcurrency || 4, memory: nav.deviceMemory ?? 8 })
       : this.settings.quality;
-    this.stage.setQuality(level);
-    this.stage.setSharpness(1);
-    this.avatars?.setDetail(QUALITY[level].detail);
+    this.nextPace = { level, sharpness: 1 };
     return new Pacer({ level, sharpness: 1 }, automatic);
   }
 
@@ -190,17 +195,24 @@ export class Game {
 
   // --- Loading planets ---
 
-  private clearWorld(): void {
-    for (const [id] of this.rigs) this.labels.remove(id);
+  /** Forgets everyone, so nobody turns up on the next planet as a ghost or in someone else's clothes. */
+  private forgetPeople(): void {
+    for (const id of this.rigs.keys()) this.avatars?.forget(id);
+    this.labels.clear();
     this.rigs.clear();
     this.comets.clear();
-    this.seenNow.clear();
+    this.departed.clear();
+    this.blocked.clear();
+    this.seenNow = new Map();
+    this.onTargetFor = 0;
+  }
+
+  private clearWorld(): void {
+    this.forgetPeople();
     if (!this.effects) return;
     this.stage.scene.remove(this.effects.group, this.avatars.group, this.pickups.group);
     this.stage.shadowScene.remove(this.avatars.casters);
-    this.effects.dispose();
-    this.avatars.dispose();
-    this.pickups.dispose();
+    this.stage.retire(this.effects, this.avatars, this.pickups);
   }
 
   private showWorld(spec: PlanetSpec, world: World): void {
@@ -232,20 +244,26 @@ export class Game {
     const dt = Math.min(0.1, Math.max(0.0001, real));
     this.seconds += dt;
     const { clientWidth, clientHeight } = this.parts.canvas;
+    this.applyPace();
     this.stage.resize(clientWidth, clientHeight);
 
     const { screen } = this.hud.get();
     if (screen === "play" && this.session) this.playFrame(this.session, dt, Math.min(MOST_CATCH_UP, Math.max(0, real)));
     else this.menuFrame(screen, dt);
 
-    const pace = this.pacer.frame(real);
-    if (pace) {
-      if (pace.level !== this.stage.quality) {
-        this.stage.setQuality(pace.level);
-        this.avatars.setDetail(QUALITY[pace.level].detail);
-      }
-      this.stage.setSharpness(pace.sharpness);
+    this.nextPace = this.pacer.frame(real) ?? this.nextPace;
+  }
+
+  /** Changing the canvas clears it, so this happens right before drawing, never after. */
+  private applyPace(): void {
+    const { nextPace: pace, stage } = this;
+    if (!pace) return;
+    this.nextPace = null;
+    if (pace.level !== stage.quality) {
+      stage.setQuality(pace.level);
+      this.avatars.setDetail(QUALITY[pace.level].detail);
     }
+    if (pace.sharpness !== stage.sharpness) stage.setSharpness(pace.sharpness);
   }
 
   private get aspect(): number {
@@ -423,7 +441,7 @@ export class Game {
     this.view.pitch = restingPitch(this.world.env.radius);
     copy(this.facing, this.view.forward);
     this.sound.play("respawn");
-    this.controls.setEnabled(!this.hud.get().typing);
+    this.giveControl();
   }
 
   /** After a respawn, look into the action again. */
@@ -450,7 +468,7 @@ export class Game {
     const { body } = prediction;
     const { moveX, moveY, amount } = controls;
     let buttons = controls.takeButtons();
-    if (controls.touch && controls.settings.autoFire && armed && this.onTargetFor > 0.09) buttons |= Button.Fire;
+    if (controls.touch && controls.enabled && controls.settings.autoFire && armed && this.onTargetFor > 0.09) buttons |= Button.Fire;
     if (!armed) buttons &= ~(Button.Fire | Button.Focus);
     this.buttons = buttons;
     if (session.dead) return;
@@ -853,27 +871,55 @@ export class Game {
       case "round":
         sound.play(message.round.phase === "break" ? "round-end" : "round-start");
         hud.set({ showScores: message.round.phase === "break" });
+        // The server clears the sky between rounds.
+        if (message.round.phase === "playing") this.comets.clear();
         break;
+      case "blocked": {
+        this.blocked.clear();
+        for (const id of message.ids) this.blocked.add(id);
+        const card = hud.get().person;
+        if (card) hud.set({ person: { ...card, blocked: this.blocked.has(card.id) } });
+        break;
+      }
       case "joined":
+        this.renumbered(message.person.id);
         if (!message.person.bot && message.person.id !== session.id) this.news(`${message.person.name} landed`);
         break;
       case "left": {
         const person = session.people.get(message.id);
-        if (person && !person.bot) this.news(`${person.name} left`);
+        if (person && !person.bot) {
+          this.news(`${person.name} left`);
+          this.departed.set(message.id, person);
+        }
         session.people.delete(message.id);
-        if (hud.get().person?.id === message.id) hud.set({ person: null });
+        const card = hud.get().person;
+        if (card?.id === message.id) {
+          if (card.bot) this.closePerson();
+          else hud.set({ person: { ...card, gone: true, close: false, canFly: false } });
+        }
         if (hud.get().ask?.from === message.id) hud.set({ ask: null });
-        // Their number may go to someone new, so forget everything about them.
         this.labels.remove(message.id);
         this.rigs.delete(message.id);
         this.avatars.forget(message.id);
-        this.blocked.delete(message.id);
         break;
       }
       case "welcome":
+        // After a reconnection the server may have restarted, and numbers may belong to other people now.
+        this.forgetPeople();
+        hud.set({ ask: null, chat: hud.get().chat.map((line) => ({ ...line, from: null })) });
+        this.closePerson();
         for (const index of this.world.pickups.keys()) this.pickups.setTaken(index, session.taken.has(index));
         break;
     }
+  }
+
+  /** Someone new has this number. Nothing said by the last person may point at them. */
+  private renumbered(id: number): void {
+    const { hud } = this;
+    this.departed.delete(id);
+    this.blocked.delete(id);
+    if (hud.get().person?.id === id) this.closePerson();
+    if (hud.get().chat.some((line) => line.from === id)) hud.set({ chat: hud.get().chat.map((line) => (line.from === id ? { ...line, from: null } : line)) });
   }
 
   private showAction(session: Session, from: number, to: number | null, action: ActionId): void {
@@ -1002,6 +1048,7 @@ export class Game {
       case "scores-off": return hud.set({ showScores: hud.get().round.phase === "break" });
       case "menu": return this.openMenu(true);
       case "wave": return this.act("wave");
+      case "dismiss": return this.dismiss();
       case "person": {
         const id = this.pick(0, 0, 12);
         if (id !== null) this.openPerson(id);
@@ -1010,9 +1057,21 @@ export class Game {
     }
   }
 
+  /** The world was touched while something was open over it. */
+  private dismiss(): void {
+    const { typing, actionsOpen, person } = this.hud.get();
+    if (typing) this.setTyping(false);
+    else if (actionsOpen) this.openActions(false);
+    else if (person) this.closePerson();
+  }
+
   private tapped(x: number, y: number): void {
     const { clientWidth, clientHeight } = this.parts.canvas;
-    if (this.hud.get().screen !== "play" || this.session?.exposed()) return;
+    const { screen, actionsOpen, person } = this.hud.get();
+    if (screen !== "play") return;
+    if (actionsOpen || person) return this.dismiss();
+    // In a fight, thumbs are for aiming. Names in the chat and the list of people still work.
+    if (this.session?.exposed()) return;
     const id = this.pick((x / clientWidth) * 2 - 1, 1 - (y / clientHeight) * 2, 26);
     if (id !== null) this.openPerson(id);
   }
@@ -1061,14 +1120,13 @@ export class Game {
 
   /** Shows a planet from space, on the galaxy and Mixer screens. */
   preview(spec: PlanetSpec, atOnce = false): void {
-    if (spec.id === (this.nextSpec ?? this.spec).id) return;
-    this.backdrop = null;
-    if (atOnce) {
-      this.nextSpec = null;
-      this.showWorld(spec, new World(spec));
-    } else {
-      this.nextSpec = spec;
+    if (spec.id !== (this.nextSpec ?? this.spec).id) {
+      this.backdrop = null;
+      this.nextSpec = atOnce ? null : spec;
+      if (atOnce) this.showWorld(spec, new World(spec));
     }
+    // Shown at once means someone is about to stand there, so give them company.
+    if (atOnce && !this.backdrop) this.startBackdrop();
   }
 
   /** Goes to a planet. Without a server address, it runs here with bots. */
@@ -1076,19 +1134,20 @@ export class Game {
     this.session?.close();
     this.backdrop = null;
     this.nextSpec = null;
-    if (spec.id !== this.spec.id || this.rigs.size > 0) this.showWorld(spec, spec.id === this.spec.id ? this.world : new World(spec));
+    this.forgetPeople();
+    if (spec.id !== this.spec.id) this.showWorld(spec, spec.id === this.spec.id ? this.world : new World(spec));
     this.landed = false;
     this.myLook = profile.look;
     this.sinceStep = 0;
     this.feedTimes.clear();
     this.hud.set({
       screen: "play", practice: server === null, status: { is: "connecting" }, chat: [], feed: [], ask: null, person: null, killedBy: null,
-      typing: false, actionsOpen: false, menuOpen: false, showScores: false, dead: false, scores: [],
+      typing: false, actionsOpen: false, menuOpen: false, showScores: false, dead: false, scores: [], hits: 0, hurts: 0,
     });
     const world = this.world;
     const session: Session = new Session({
       spec, world, profile,
-      connect: () => (server === null ? new LocalTransport(new PlanetRoom({ spec, world })) : new SocketTransport(server)),
+      connect: () => (server === null ? new LocalTransport(new PlanetRoom({ spec, world, idleLimits: false })) : new SocketTransport(server)),
       onStatus: (status) => this.statusChanged(status),
       onMessage: (message) => {
         if (this.session === session || this.session === null) this.heard(session, message);
@@ -1108,9 +1167,7 @@ export class Game {
     this.session?.close();
     this.session = null;
     this.controls.setEnabled(false);
-    this.labels.clear();
-    this.rigs.clear();
-    this.comets.clear();
+    this.forgetPeople();
     this.landed = false;
     this.away = 0;
     this.hud.set({ screen: to, status: null, menuOpen: false, typing: false, actionsOpen: false, person: null, ask: null, showScores: false });
@@ -1118,37 +1175,51 @@ export class Game {
 
   setTyping(typing: boolean): void {
     this.hud.set({ typing, actionsOpen: false, person: null });
-    this.controls.setEnabled(!typing && this.landed);
+    this.giveControl();
   }
 
   openActions(open: boolean): void {
     this.hud.set({ actionsOpen: open, person: null });
+    this.giveControl();
   }
 
   openMenu(open: boolean): void {
-    this.hud.set({ menuOpen: open, person: null, actionsOpen: false });
-    this.controls.setEnabled(!open && this.landed);
+    this.hud.set({ menuOpen: open, person: null, actionsOpen: false, ...(open ? { typing: false } : {}) });
+    this.giveControl();
+  }
+
+  /** You steer unless something is open. On a phone you can still walk with a card open, because it leaves the stick free. */
+  private giveControl(): void {
+    const { typing, menuOpen, actionsOpen, person } = this.hud.get();
+    const busy = typing || menuOpen || (!this.controls.touch && (actionsOpen || person !== null));
+    this.controls.setEnabled(this.landed && this.session !== null && this.session.status.is !== "ended" && !busy);
+  }
+
+  showEveryone(show: boolean): void {
+    this.hud.set({ showScores: show });
   }
 
   openPerson(id: number): void {
-    const person = this.session?.people.get(id);
+    const { session } = this;
+    if (!session || id === session.id) return;
+    const here = session.people.get(id);
+    const person = here ?? this.departed.get(id);
     if (!person) return;
     const seen = this.seenNow.get(id);
     this.hud.set({
-      actionsOpen: false,
+      actionsOpen: false, typing: false, showScores: this.hud.get().round.phase === "break",
       person: {
-        id, name: person.name, bot: person.bot, blocked: this.blocked.has(id),
+        id, name: person.name, bot: person.bot, blocked: this.blocked.has(id), gone: !here,
         close: seen ? distance(seen.position, this.drawn) < ACTION_REACH : false,
-        canFly: this.spec.recipe.law !== "warzone" && !this.session!.exposed(),
+        canFly: here !== undefined && this.spec.recipe.law !== "warzone" && !session.exposed(),
       },
     });
-    if (!this.controls.touch) this.controls.setEnabled(false);
+    this.giveControl();
   }
 
   closePerson(): void {
     this.hud.set({ person: null });
-    const { typing, menuOpen } = this.hud.get();
-    this.controls.setEnabled(!typing && !menuOpen && this.landed);
+    this.giveControl();
   }
 
   say(text: string): void {
@@ -1161,7 +1232,7 @@ export class Game {
 
   answer(yes: boolean): void {
     const { ask } = this.hud.get();
-    if (ask) this.session?.say({ t: "reply", from: ask.from, yes });
+    if (ask) this.session?.say({ t: "reply", from: ask.from, action: ask.action, yes });
     this.hud.set({ ask: null });
   }
 

@@ -17,7 +17,9 @@ import { activeGun, currentSpread, stepArms, weaponIndex } from "../sim/weapons"
 import { BotCrew } from "./bots";
 import { Fight } from "./fight";
 import { cleanName } from "./moderation";
+import { shapeOf } from "./names";
 import { Resident, type Link } from "./resident";
+import { SafetyBook } from "./safety";
 import { Social, type Report } from "./social";
 
 export interface RoomOptions {
@@ -29,6 +31,10 @@ export interface RoomOptions {
   /** How many the planet feels alive with. Bots fill the gap until people arrive. */
   crowd?: number;
   onReport?: (report: Report) => void;
+  /** Blocks and mutes, shared with the other planets on a server. */
+  safety?: SafetyBook;
+  /** False lets people stay however long they do nothing, for playing alone. */
+  idleLimits?: boolean;
 }
 
 interface Waiting {
@@ -37,10 +43,17 @@ interface Waiting {
   name: string;
 }
 
-/** Steps someone can save up during a network hiccup, then spend at once. */
+/** Steps someone can save up during a network hiccup, then spend at once. Past this, time moves on without them. */
 const MAX_CREDIT = 10;
-/** After this many ticks without input, gravity stops waiting for them. */
-const STARVED_AFTER = 6;
+/**
+ * After a silence, steps beyond what their inputs need are spent at once, down to
+ * this many. The rest of the allowance is then free to absorb uneven arrivals.
+ */
+const SPARE_CREDIT = 2;
+const SILENCE_TICKS = 6;
+/** Inputs that may wait their turn. More than this for half a second means they're lagging behind for good. */
+const STANDING_QUEUE = 3;
+const BEHIND_TICKS = 20;
 /** Someone who drops off keeps their place this long. */
 const RECONNECT_MS = 12_000;
 /** Skip a snapshot rather than queue it on a connection this far behind. */
@@ -50,7 +63,7 @@ export const IDLE_WHEN_FULL_MS = 3 * 60_000;
 export const IDLE_MS = 15 * 60_000;
 const ORBIT_SNAPSHOT_TICKS = 8;
 /** Tokens prove who you are after a dropped connection, so they must be hard to guess. */
-const MIN_TOKEN_LENGTH = 16;
+const isPrivate = (token: string): boolean => token.length >= 16 && !/^(bot|guest)-/.test(token);
 /** Highest a camera sits above its owner, when working out what they can see. */
 const CAMERA_HEIGHT = 5;
 
@@ -77,6 +90,7 @@ export class PlanetRoom {
   private readonly byLink = new Map<Link, Resident>();
   private nextId = 1;
   private readonly snapshotEvery: number;
+  private readonly idleLimits: boolean;
   private readonly result = createStepResult();
 
   constructor(options: RoomOptions) {
@@ -84,10 +98,11 @@ export class PlanetRoom {
     this.world = options.world ?? new World(options.spec);
     this.now = options.now ?? Date.now;
     this.random = options.random ?? Math.random;
+    this.idleLimits = options.idleLimits ?? true;
     this.snapshotEvery = this.spec.recipe.law === "haven" ? 4 : 2;
     readClock(this.clock, this.world.env, this.now());
     this.fight = new Fight(this);
-    this.social = new Social(this, options.onReport ?? (() => {}));
+    this.social = new Social(this, options.safety ?? new SafetyBook(), options.onReport ?? (() => {}));
     this.bots = new BotCrew(this, options.crowd ?? this.spec.crowd);
     this.bots.balance();
   }
@@ -126,21 +141,29 @@ export class PlanetRoom {
   }
 
   private join(link: Link, join: Extract<ClientMessage, { t: "join" }>): void {
-    const refuse = (code: ErrorCode, text: string) => {
-      send(link, { t: "error", code, text });
-      link.close(4000, code);
-    };
-    if (join.version !== PROTOCOL_VERSION) return refuse("version", "Empyre has been updated. Reload the page to continue.");
-    if (!join.adult) return refuse("adult", "Empyre is for people aged 18 or over.");
-    const name = cleanName(join.name);
-    if (!name) return refuse("name", "Please choose a different name.");
-
-    const returning = join.token.length >= MIN_TOKEN_LENGTH && [...this.residents.values()].find((r) => !r.isBot && r.token === join.token);
+    const refused = refusal(join);
+    if (refused) {
+      send(link, { t: "error", ...refused });
+      link.close(4000, refused.code);
+      return;
+    }
+    const name = cleanName(join.name)!;
+    const token = isPrivate(join.token) ? join.token : `guest-${this.tick}-${this.random()}`;
+    const returning = [...this.residents.values()].find((r) => !r.isBot && r.token === token);
     if (returning) {
       this.takeBack(returning, link);
       return;
     }
-    this.waiting.push({ link, join, name });
+    const queued = this.waiting.find((w) => w.join.token === token);
+    if (queued) {
+      // They lost their connection, or opened another tab. Same person, same place in line.
+      const old = queued.link;
+      queued.link = link;
+      send(old, { t: "error", code: "busy", text: "You opened Empyre somewhere else." });
+      old.close(4001, "busy");
+    } else {
+      this.waiting.push({ link, join: { ...join, token }, name });
+    }
     this.admit();
   }
 
@@ -167,7 +190,7 @@ export class PlanetRoom {
       const { link, join, name } = this.waiting.shift()!;
       const resident = this.add(this.uniqueName(name), join.look, join.token);
       resident.link = link;
-      resident.activeAt = this.now();
+      resident.activeAt = resident.landedAt = this.now();
       this.byLink.set(link, resident);
       this.welcome(resident);
       this.bots.balance();
@@ -181,12 +204,13 @@ export class PlanetRoom {
   }
 
   /** Adds someone to the planet and tells everyone. The caller checks there's room. */
-  add(name: string, look: number, token: string): Resident {
-    const resident = new Resident(this.freeId(), name, look, token);
+  add(name: string, look: number, token: string, isBot = false): Resident {
+    const resident = new Resident(this.freeId(), name, look, token, isBot);
     this.residents.set(resident.id, resident);
     this.fight.place(resident);
     resident.remember(this.tick);
     this.broadcast({ t: "joined", person: person(resident) }, resident);
+    this.social.arrived(resident);
     return resident;
   }
 
@@ -219,6 +243,7 @@ export class PlanetRoom {
       takenPickups: this.fight.takenPickups(),
     });
     this.fight.greet(r);
+    this.social.greet(r);
   }
 
   private listPeople(): Person[] {
@@ -234,9 +259,9 @@ export class PlanetRoom {
   }
 
   private uniqueName(name: string): string {
-    const taken = new Set([...this.residents.values()].map((r) => r.name.toLowerCase()));
-    if (!taken.has(name.toLowerCase())) return name;
-    for (let n = 2; ; n++) if (!taken.has(`${name} ${n}`.toLowerCase())) return `${name} ${n}`;
+    const taken = new Set([...this.residents.values()].map((r) => shapeOf(r.name)));
+    if (!taken.has(shapeOf(name))) return name;
+    for (let n = 2; ; n++) if (!taken.has(shapeOf(`${name} ${n}`))) return `${name} ${n}`;
   }
 
   broadcast(message: ServerMessage, except?: Resident): void {
@@ -260,24 +285,42 @@ export class PlanetRoom {
     if (this.tick % 40 === 0) this.tidy(now);
   }
 
+  /**
+   * Each tick earns one step, and every step is paid for, with input or without.
+   * So nobody's time runs faster or slower than anyone else's.
+   */
   private drive(r: Resident): void {
-    r.credit = Math.min(MAX_CREDIT, r.credit + 1);
+    r.credit++;
     if (r.dead) {
       if (r.queue.length) r.lastSeq = r.queue[r.queue.length - 1].seq;
-      r.queue.length = 0;
+      r.queue.length = r.behind = 0;
+      r.silence++;
+      r.credit = Math.min(MAX_CREDIT, r.credit);
       return;
     }
-    let used = 0;
+    if (r.queue.length > 0) {
+      if (r.silence > SILENCE_TICKS) this.idle(r, r.queue.length + SPARE_CREDIT);
+      r.silence = 0;
+    } else {
+      r.silence++;
+    }
     while (r.queue.length > 0 && r.credit >= 1 && !r.dead) {
       const input = r.queue.shift()!;
       r.credit--;
       r.lastSeq = input.seq;
-      used++;
       this.apply(r, input, input.viewTick);
     }
-    if (used > 0) {
-      r.starved = 0;
-    } else if (++r.starved > STARVED_AFTER) {
+    // Nothing to go on. Gravity can't wait for them any longer.
+    this.idle(r, MAX_CREDIT);
+    // Inputs that arrived after their time had passed would delay everything they do from now on.
+    r.behind = r.queue.length > STANDING_QUEUE ? r.behind + 1 : 0;
+    if (r.behind > BEHIND_TICKS) r.queue.splice(0, r.queue.length - STANDING_QUEUE);
+  }
+
+  /** Lets time pass for someone without input, until they have this many steps saved. */
+  private idle(r: Resident, keep: number): void {
+    while (r.credit > keep && !r.dead) {
+      r.credit--;
       this.apply(r, { seq: 0, aim: r.aim, moveAngle: 0, moveAmount: 0, buttons: 0 }, this.tick);
     }
   }
@@ -309,7 +352,7 @@ export class PlanetRoom {
   private tidy(now: number): void {
     for (const r of [...this.residents.values()]) {
       if (r.goneSince && now - r.goneSince > RECONNECT_MS) this.remove(r);
-      else if (r.link && now - r.activeAt > (this.waiting.length > 0 ? IDLE_WHEN_FULL_MS : IDLE_MS)) {
+      else if (this.idleLimits && r.link && now - r.activeAt > (this.waiting.length > 0 ? IDLE_WHEN_FULL_MS : IDLE_MS)) {
         send(r.link, { t: "error", code: "idle", text: "You were away for a while, so your place went to someone else." });
         r.link.close(4002, "idle");
         this.remove(r);
@@ -407,6 +450,13 @@ export class PlanetRoom {
     }
     return best;
   }
+}
+
+/** Why someone can't join, or null if they can. Cheap, so check it before waking a planet for them. */
+export function refusal(join: Extract<ClientMessage, { t: "join" }>): { code: ErrorCode; text: string } | null {
+  if (join.version !== PROTOCOL_VERSION) return { code: "version", text: "Empyre has been updated. Reload the page to continue." };
+  if (!join.adult) return { code: "adult", text: "Empyre is for people aged 18 or over." };
+  return cleanName(join.name) ? null : { code: "name", text: "Please choose a different name." };
 }
 
 /** How far around the planet the horizon is from this height, as a cosine and sine. */

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Button } from "@/components/ui";
+import { CloseIcon } from "@/components/icons";
+import { Button, IconButton } from "@/components/ui";
 import { useStore } from "@/components/use-store";
 import type { Game, GameSettings } from "@/game/client/game";
 import type { ErrorCode } from "@/shared/net/messages";
@@ -15,10 +16,13 @@ export function Scores({ game }: { game: Game }) {
   const over = round.phase === "break";
   const winner = over ? scores.find((row) => row.id === round.winner) : undefined;
   return (
-    <section aria-label="Everyone here" className="absolute inset-x-4 top-[max(5.5rem,12dvh)] mx-auto max-h-[70dvh] max-w-md animate-fade overflow-y-auto rounded-[1.75rem] scheme-light bg-paper p-6 text-ink">
-      <h2 className="poster text-[clamp(2rem,8vw,2.75rem)]">
-        {over ? (winner ? `${winner.me ? "You win" : `${winner.name} wins`}` : "Nobody wins") : planet.name}
-      </h2>
+    <section aria-label="Everyone here" className="pointer-events-auto absolute inset-x-4 top-[max(5.5rem,12dvh)] mx-auto max-h-[70dvh] max-w-md animate-fade overflow-y-auto overscroll-contain rounded-[1.75rem] scheme-light bg-paper p-6 text-ink">
+      <div className="flex items-start justify-between gap-4">
+        <h2 className="poster text-[clamp(2rem,8vw,2.75rem)] [overflow-wrap:anywhere]">
+          {over ? (winner ? `${winner.me ? "You win" : `${winner.name} wins`}` : "Nobody wins") : planet.name}
+        </h2>
+        {!over && <IconButton label="Close" tone="quiet" onClick={() => game.showEveryone(false)}><CloseIcon /></IconButton>}
+      </div>
       {over && <p className="numerals mt-1 text-ink-soft">Next round in {left}</p>}
       <table className="numerals mt-4 w-full text-left text-[1.0625rem]">
         <thead className="text-[0.9375rem] text-ink-soft">
@@ -27,7 +31,13 @@ export function Scores({ game }: { game: Game }) {
         <tbody>
           {scores.map((row) => (
             <tr key={row.id} className={row.me ? "font-extrabold text-flare" : ""}>
-              <td className="py-1">{row.name}{row.bot && <span className="text-ink-soft"> · bot</span>}</td>
+              <td className="p-0">
+                {row.me ? <span className="flex min-h-9 items-center">{row.name}</span> : (
+                  <button type="button" onClick={() => game.openPerson(row.id)} className="flex min-h-9 w-full items-center text-left pointer-coarse:min-h-11">
+                    {row.name}{row.bot && <span className="text-ink-soft">&nbsp;· bot</span>}
+                  </button>
+                )}
+              </td>
               {fights && <><td className="text-right">{row.kills}</td><td className="text-right">{row.deaths}</td></>}
             </tr>
           ))}
@@ -96,7 +106,7 @@ export function Respawn({ game }: { game: Game }) {
 
 const ENDINGS: Record<ErrorCode | "lost", string> = {
   lost: "Lost contact", idle: "You drifted off", busy: "Playing somewhere else", version: "Empyre has changed",
-  name: "Pick another name", planet: "No planet there", adult: "Adults only",
+  name: "Pick another name", planet: "No planet there", adult: "Adults only", full: "Space is busy",
 };
 
 /** Before you've landed: connecting, waiting in orbit, or something went wrong. */
@@ -104,7 +114,6 @@ export function Arrival({ game, onRetry, onPractise, onLeave }: { game: Game; on
   const status = useStore(game.hud, (s) => s.status);
   const planet = useStore(game.hud, (s) => s.planet);
   if (!status || status.is === "playing") return null;
-  if (status.is === "reconnecting" && status.attempt === 1) return null;
   const text = {
     connecting: { title: `Landing on ${planet.name}`, body: "" },
     reconnecting: { title: "Reconnecting", body: "Your place is held for a few seconds." },
@@ -123,7 +132,7 @@ export function Arrival({ game, onRetry, onPractise, onLeave }: { game: Game; on
           ? <Button tone="paper" onClick={() => location.reload()}>Reload</Button>
           : <Button tone="paper" onClick={onRetry}>{status.code === "idle" ? "Land again" : "Try again"}</Button>)}
         {(status.is === "ended" || status.is === "orbit") && <Button tone="quiet-dark" onClick={onPractise}>Practise with bots</Button>}
-        {status.is !== "connecting" && <Button tone="quiet-dark" onClick={onLeave}>Other planets</Button>}
+        <Button tone="quiet-dark" onClick={onLeave}>Other planets</Button>
       </div>
     </div>
   );
@@ -181,6 +190,7 @@ export function Menu({ game, settings, onSettings, onLeave }: {
       <dl className="mt-6 hidden grid-cols-[auto_1fr] gap-x-5 gap-y-1.5 text-[0.9688rem] pointer-fine:grid">
         {KEYS.map(([keys, does]) => <div key={keys} className="contents"><dt className="font-bold">{keys}</dt><dd className="text-ink-soft">{does}</dd></div>)}
       </dl>
+      <Button tone="quiet" wide className="mt-5" onClick={() => { game.openMenu(false); game.showEveryone(true); }}>See everyone here</Button>
       <p className="numerals mt-5 text-[0.9375rem] text-ink-soft">{fps} frames a second{practice ? "" : `, ${ping} ms to the planet`}</p>
       <div className="mt-4 flex gap-3">
         <Button className="flex-1" onClick={() => game.openMenu(false)}>Keep playing</Button>

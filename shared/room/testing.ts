@@ -17,6 +17,7 @@ export class FakeLink implements Link {
   bytes = 0;
   closed: string | null = null;
   waiting = 0;
+  source?: string;
 
   send(data: string | ArrayBuffer): void {
     if (typeof data === "string") this.messages.push(JSON.parse(data));

@@ -14,6 +14,9 @@ import { fetchCounts, serverUrl, type PlanetCount } from "./server";
 import { useStore } from "./use-store";
 import { createHud } from "@/game/client/hud";
 
+/** The screen you choose a planet like this one from. */
+const homeOf = (id: string): Screen => (OFFICIAL_PLANETS.some((planet) => planet.id === id) ? "galaxy" : "mixer");
+
 /** Stands in until the 3D code has loaded, so the hooks always have something to read. */
 const waitingHud = createHud();
 const COUNT_EVERY_MS = 8_000;
@@ -80,11 +83,20 @@ export function Shell({ start }: { start: string | null }) {
     };
   }, [choosing]);
 
-  // The Back button leaves a planet instead of leaving the site.
+  // Back opens the menu, and Back again leaves the planet. Phones go back with a swipe
+  // from the edge, right where the stick is, so the first one may be an accident.
   useEffect(() => {
     if (!game) return;
     const back = () => {
-      if (game.hud.get().screen === "play") game.leave();
+      const { screen: at, status, menuOpen, planet } = game.hud.get();
+      if (at !== "play") return;
+      if (status?.is === "playing" && !menuOpen) {
+        showPath(`/p/${planet.id}`);
+        game.openMenu(true);
+      } else {
+        game.leave(homeOf(planet.id));
+        showPath("/", true);
+      }
     };
     addEventListener("popstate", back);
     return () => removeEventListener("popstate", back);
@@ -109,8 +121,8 @@ export function Shell({ start }: { start: string | null }) {
     game.land(spec, { name: saved.name.trim(), look: saved.look, token: saved.token }, practise ? null : serverUrl());
   };
   const leave = () => {
-    game?.leave(OFFICIAL_PLANETS.some((p) => p.id === spec.id) ? "galaxy" : "mixer");
-    showPath("/");
+    game?.leave(homeOf(spec.id));
+    showPath("/", true);
   };
   const changeSettings = (settings: GameSettings) => {
     update({ settings });
@@ -179,7 +191,7 @@ export function Shell({ start }: { start: string | null }) {
         />
       )}
       {game && saved && screen === "play" && (
-        <Play game={game} settings={saved.settings ?? DEFAULT_SETTINGS} onSettings={changeSettings} onRetry={() => land(false)} onPractise={() => land(true)} onLeave={leave} />
+        <Play game={game} settings={saved.settings ?? DEFAULT_SETTINGS} onSettings={changeSettings} onRetry={() => land(game.hud.get().practice)} onPractise={() => land(true)} onLeave={leave} />
       )}
     </div>
   );
