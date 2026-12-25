@@ -4,7 +4,7 @@ import {
 } from "three";
 import { tangentFrame, tangents } from "../../shared/math/sphere";
 import { addScaled, cross, distance, length, normalize, scale, sub, vec3, type Vec3 } from "../../shared/math/vec3";
-import { temperature, weatherStrength, type Clock } from "../../shared/planet/clock";
+import { sunHeight, temperature, weatherStrength, type Clock } from "../../shared/planet/clock";
 import type { World } from "../../shared/planet/world";
 import type { EnvironmentUniforms } from "./environment-uniforms";
 import { FINISH } from "./glsl";
@@ -196,6 +196,8 @@ export class Effects {
   private nextMark = 0;
   private nextBolt = 0;
   private now = 0;
+  /** 0 to 1. Dust and smoke don't glow, so they darken with the sky. */
+  private light = 1;
   private readonly materials: ShaderMaterial[] = [];
 
   constructor(private readonly world: World, private readonly env: EnvironmentUniforms) {
@@ -234,6 +236,10 @@ export class Effects {
     }
   }
 
+  private lit(colors: readonly Rgb[]): Rgb[] {
+    return colors.map((c) => c.map((v) => v * this.light) as Rgb);
+  }
+
   private add(mesh: Mesh, order: number): void {
     mesh.frustumCulled = false;
     mesh.renderOrder = order;
@@ -261,8 +267,8 @@ export class Effects {
   /** Where a bullet met the world. */
   impact(at: Vec3, towards: Vec3): void {
     const back = scale(vec3(), towards, -2.2);
-    this.particles.emit({ at, count: 4, velocity: back, spread: 2, colors: [mixRgb(DUST, this.env.palette.cliff, 0.5)], size: 0.05, life: 0.4, gravity: 6, solid: 1 }, this.now);
-    this.particles.emit({ at, count: 1, velocity: scale(vec3(), back, 0.2), colors: [DUST], size: 0.22, life: 0.35, solid: -1, growth: 2.4 }, this.now);
+    this.particles.emit({ at, count: 4, velocity: back, spread: 2, colors: this.lit([mixRgb(DUST, this.env.palette.cliff, 0.5)]), size: 0.05, life: 0.4, gravity: 6, solid: 1 }, this.now);
+    this.particles.emit({ at, count: 1, velocity: scale(vec3(), back, 0.2), colors: this.lit([DUST]), size: 0.22, life: 0.35, solid: -1, growth: 2.4 }, this.now);
   }
 
   /** Where a bullet met a person: sparks off the suit rather than blood. */
@@ -280,7 +286,7 @@ export class Effects {
     set(this.blasts, "aKind", i, [size, big ? 0.75 : 0.55]);
     const up = normalize(vec3(), at);
     this.particles.emit({ at, count: big ? 34 : 22, velocity: scale(vec3(), up, 4), spread: 11, colors: EMBER, size: 0.09, life: 0.9, gravity: 9, solid: 0.7, drag: 1 }, this.now);
-    this.particles.emit({ at, count: big ? 16 : 10, velocity: scale(vec3(), up, 2.2), spread: 3.4, colors: SMOKE, size: 0.95, life: 1.7, drag: 1.6, solid: -1, growth: 2.4, scatter: 0.8 }, this.now);
+    this.particles.emit({ at, count: big ? 16 : 10, velocity: scale(vec3(), up, 2.2), spread: 3.4, colors: this.lit(SMOKE), size: 0.95, life: 1.7, drag: 1.6, solid: -1, growth: 2.4, scatter: 0.8 }, this.now);
     this.particles.emit({ at, count: 2, colors: [rgb("#fff0c8", 3.4)], size: size * 1.4, life: 0.12, growth: 1.2 }, this.now);
     this.mark(at, size * 1.7, 0.5, 1);
     this.env.addSpark(addScaled(vec3(), at, up, 1), 26, [5, 2.6, 1], 0.6);
@@ -311,7 +317,7 @@ export class Effects {
       const back = addScaled(vec3(), position, forward, -0.5);
       this.particles.emit({ at: back, count: 2, velocity: scale(vec3(), forward, -3), spread: 0.7, colors: FIRE, size: 0.2, life: 0.32, growth: 0.1, scatter: 0.06 }, this.now);
       for (const step of [0, 0.2, 0.4]) {
-        this.particles.emit({ at: addScaled(vec3(), back, forward, -step), count: 1, spread: 0.35, colors: SMOKE, size: 0.2, life: 1.3, solid: -1, growth: 3.2, scatter: 0.08 }, this.now);
+        this.particles.emit({ at: addScaled(vec3(), back, forward, -step), count: 1, spread: 0.35, colors: this.lit(SMOKE), size: 0.2, life: 1.3, solid: -1, growth: 3.2, scatter: 0.08 }, this.now);
       }
       this.env.addSpark(position, 9, [2.6, 1.1, 0.35], 0.07);
     }
@@ -334,13 +340,13 @@ export class Effects {
 
   jetFlame(at: Vec3, up: Vec3): void {
     this.particles.emit({ at, count: 1, velocity: scale(vec3(), up, -5.5), spread: 0.5, colors: FIRE, size: 0.12, life: 0.2, growth: 0.15 }, this.now);
-    if (Math.random() < 0.3) this.particles.emit({ at, count: 1, velocity: scale(vec3(), up, -2.4), spread: 0.6, colors: [rgb("#b9b1a8")], size: 0.13, life: 0.65, solid: -1, growth: 3 }, this.now);
+    if (Math.random() < 0.3) this.particles.emit({ at, count: 1, velocity: scale(vec3(), up, -2.4), spread: 0.6, colors: this.lit([rgb("#b9b1a8")]), size: 0.13, life: 0.65, solid: -1, growth: 3 }, this.now);
   }
 
   dust(at: Vec3, strength: number): void {
     const up = normalize(vec3(), at);
     const color = mixRgb(this.env.palette.ground, DUST, 0.5);
-    this.particles.emit({ at, count: Math.round(3 + strength * 7), velocity: scale(vec3(), up, 0.7), spread: 1 + strength * 2, colors: [color], size: 0.12 + strength * 0.1, life: 0.55, solid: -1, drag: 3, growth: 2.2 }, this.now);
+    this.particles.emit({ at, count: Math.round(1 + strength * 8), velocity: scale(vec3(), up, 0.7), spread: 0.8 + strength * 2, colors: this.lit([color]), size: 0.07 + strength * 0.12, life: 0.55, solid: -1, drag: 3, growth: 2.2 }, this.now);
   }
 
   splash(at: Vec3): void {
@@ -403,6 +409,8 @@ export class Effects {
 
   update(seconds: number, dt: number, clock: Clock, camera: PerspectiveCamera, timeMs: number): void {
     this.now = seconds;
+    const height = sunHeight(clock, normalize(vec3(), camera.position));
+    this.light = 0.16 + 0.6 * Math.max(0, Math.min(1, height * 3 + 0.45));
     this.shake = Math.max(0, this.shake - dt * 2.4);
 
     let meteorCount = 0;
@@ -421,7 +429,7 @@ export class Effects {
       const right = normalize(vec3(), cross(vec3(), forward, normalize(vec3(), p)));
       if (meteorCount < 8) this.meteors.setMatrixAt(meteorCount++, frameMatrix(matrix, right, cross(vec3(), forward, right), forward, p, 1));
       this.particles.emit({ at: p, count: 3, velocity: scale(vec3(), forward, -6), spread: 1.5, colors: FIRE, size: 0.7, life: 0.5, growth: 0.1, scatter: 0.4 }, seconds);
-      this.particles.emit({ at: p, count: 1, spread: 0.6, colors: SMOKE, size: 0.9, life: 1.6, solid: -1, growth: 2.5 }, seconds);
+      this.particles.emit({ at: p, count: 1, spread: 0.6, colors: this.lit(SMOKE), size: 0.9, life: 1.6, solid: -1, growth: 2.5 }, seconds);
     }
     this.meteors.count = meteorCount;
     this.meteors.visible = meteorCount > 0;

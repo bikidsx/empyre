@@ -67,7 +67,7 @@ export class ModelBuilder {
       // From a distance nobody can see a nose. Leave out the tiny parts.
       geometry.computeBoundingBox();
       const extent = geometry.boundingBox!.getSize(new Vector3()).multiply(scale);
-      if (Math.max(Math.abs(extent.x), Math.abs(extent.y), Math.abs(extent.z)) < 0.07) return this;
+      if (Math.max(Math.abs(extent.x), Math.abs(extent.y), Math.abs(extent.z)) < 0.1) return this;
     }
     geometry.applyMatrix4(new Matrix4().compose(
       new Vector3(...at), new Quaternion().setFromEuler(new Euler(...turn)), scale,
@@ -102,7 +102,7 @@ export class ModelBuilder {
   }
 
   cone(radius: number, height: number, sides: number, style: PartStyle, place?: Placement): this {
-    return this.add(new ConeGeometry(radius, height, this.detail < 1 ? Math.min(sides, this.sides(sides)) : sides), style, place);
+    return this.add(new ConeGeometry(radius, height, this.detail < 1 ? Math.min(sides, this.sides(sides)) : sides, 1, sides <= 3), style, place);
   }
 
   gem(radius: number, detail: number, style: PartStyle, place?: Placement): this {

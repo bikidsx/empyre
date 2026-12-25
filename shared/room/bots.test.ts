@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { distance, isFinite3, length } from "../math/vec3";
 import { OFFICIAL_PLANETS } from "../planet/catalog";
-import { TOWN } from "../planet/clock";
 import { offset } from "../planet/layout";
 import { SPRINT_SPEED, TICK_RATE } from "../sim/constants";
 import { testSpec } from "../sim/testing";

@@ -20,7 +20,6 @@ const TEXELS = COLOR_AT + 5;
 /** People close enough to need the detailed model, and everyone else. Each group has its own rows. */
 const MAX_NEAR = 12;
 const MAX_FAR = 60;
-const NEAR_METRES = 11;
 
 const SKIN_VERTEX = /* glsl */ `
 uniform highp sampler2D uPeople;
@@ -81,9 +80,9 @@ void main() {
   float dark = 1.0 - smoothstep(-0.05, 0.14, sunHeight(up));
   // A thin rim of sky light keeps people readable against dark ground.
   float rim = pow(1.0 - max(dot(n, view), 0.0), 3.0) * (0.4 + 0.6 * max(dot(n, up), 0.0));
-  color += mix(uHorizon * 0.35, uAmbientNight * 1.5, dark) * rim;
+  color += mix(uHorizon * 0.35, uAmbientNight * 2.6, dark) * rim;
   if (vGlow.x > 0.5) color += vColor * vGlow.y * (0.35 + 0.85 * dark);
-  color = mix(color, vec3(2.2, 0.35, 0.25), vState.x * 0.7);
+  color = mix(color, vec3(1.5, 0.3, 0.18), vState.x * 0.42);
   float shield = vState.y * (0.35 + 0.35 * sin(uTime * 9.0 + dot(vWorld, up) * 6.0));
   color += vec3(0.35, 0.8, 1.1) * shield * (0.15 + 1.6 * pow(1.0 - max(dot(n, view), 0.0), 2.0));
   gl_FragColor = vec4(applyFog(color, vWorld), 1.0);
@@ -166,13 +165,15 @@ export class AvatarView {
   private readonly far: Crowd;
   private readonly spots: InstancedMesh;
   private spotCount = 0;
+  private nearMetres = 11;
+  private nearLimit = MAX_NEAR;
   private readonly posers = new Map<number, Poser>();
 
   constructor(env: EnvironmentUniforms) {
     this.texture = new DataTexture(this.data, TEXELS, MAX_NEAR + MAX_FAR, RGBAFormat, FloatType);
     this.texture.minFilter = this.texture.magFilter = NearestFilter;
     this.near = new Crowd(env, this.texture, 1, 0, MAX_NEAR);
-    this.far = new Crowd(env, this.texture, 0.42, MAX_NEAR, MAX_FAR);
+    this.far = new Crowd(env, this.texture, 0.4, MAX_NEAR, MAX_FAR);
 
     this.spots = new InstancedMesh(
       new CircleGeometry(1, 16),
@@ -190,6 +191,12 @@ export class AvatarView {
     return { near: this.near.triangles, far: this.far.triangles };
   }
 
+  /** Fewer detailed people on slower devices. `share` is 0 to 1. */
+  setDetail(share: number): void {
+    this.nearMetres = 4 + 7 * share;
+    this.nearLimit = Math.round(3 + (MAX_NEAR - 3) * share);
+  }
+
   begin(): void {
     this.near.count = this.far.count = this.spotCount = 0;
   }
@@ -200,7 +207,7 @@ export class AvatarView {
    * for finding their hands and jetpack, or -1 if there's no room.
    */
   add(id: number, state: AvatarState, dt: number, metres: number): number {
-    const crowd = metres < NEAR_METRES && this.near.count < this.near.most ? this.near : this.far;
+    const crowd = metres < this.nearMetres && this.near.count < this.nearLimit ? this.near : this.far;
     if (crowd.count >= crowd.most) return -1;
     let poser = this.posers.get(id);
     if (!poser) this.posers.set(id, (poser = new Poser()));

@@ -1,7 +1,7 @@
 import { flattenForward } from "../math/sphere";
 import { copy, distanceSq, dot, length, normalize, scale, vec3, type Vec3 } from "../math/vec3";
 import {
-  decodeInputs, encodeSnapshot, Flag, type NetInput, type PlayerView, type SelfView,
+  decodeInputs, encodeSnapshot, Flag, type NetInput, type PlayerView, type SelfView, type Snapshot,
 } from "../net/codec";
 import {
   parseClientMessage, PROTOCOL_VERSION, type ClientMessage, type ErrorCode, type Person, type ServerMessage,
@@ -16,7 +16,7 @@ import { createStepResult, stepBody } from "../sim/movement";
 import { activeGun, currentSpread, stepArms, weaponIndex } from "../sim/weapons";
 import { BotCrew } from "./bots";
 import { Fight } from "./fight";
-import { checkName } from "./moderation";
+import { cleanName } from "./moderation";
 import { Resident, type Link } from "./resident";
 import { Social, type Report } from "./social";
 
@@ -128,7 +128,7 @@ export class PlanetRoom {
     };
     if (join.version !== PROTOCOL_VERSION) return refuse("version", "Empyre has been updated. Reload the page to continue.");
     if (!join.adult) return refuse("adult", "Empyre is for people aged 18 or over.");
-    const name = checkName(join.name);
+    const name = cleanName(join.name);
     if (!name) return refuse("name", "Please choose a different name.");
 
     const returning = join.token.length >= MIN_TOKEN_LENGTH && [...this.residents.values()].find((r) => !r.isBot && r.token === join.token);
@@ -338,6 +338,11 @@ export class PlanetRoom {
       const frame = encodeSnapshot({ tick: this.tick, ack: 0, self: null, players: seen.map((s) => s.view) });
       for (const { link } of this.waiting) if (link.backlog() < MAX_BACKLOG) link.send(frame);
     }
+  }
+
+  /** Everyone at once, for watching from outside without joining. */
+  watch(): Snapshot {
+    return { tick: this.tick, ack: 0, self: null, players: [...this.residents.values()].map((r) => this.view(r)) };
   }
 
   private view(r: Resident): PlayerView {

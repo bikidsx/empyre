@@ -1,5 +1,6 @@
 import { DataSet, englishDataset, englishRecommendedTransformers, RegExpMatcher } from "obscenity";
-import { MAX_CHAT_LENGTH, MAX_NAME_LENGTH } from "../net/messages";
+import { MAX_CHAT_LENGTH } from "../net/messages";
+import { checkName, tidyText } from "./names";
 
 /**
  * First line of defence for chat and names. It blocks slurs and sexual terms,
@@ -26,16 +27,6 @@ const PHONE = /\+?(?:\d[\s().+-]*){7,}/g;
 
 export type ChatCheck = { ok: true; text: string; changed: boolean } | { ok: false; reason: "empty" };
 
-/** Removes control characters, invisible marks and stacked accents used to break layouts. */
-export function tidyText(text: string): string {
-  return text
-    .normalize("NFC")
-    .replace(/[\p{Cc}\p{Cf}\p{Co}\p{Cn}]/gu, (character) => (character === "\u200d" ? character : " "))
-    .replace(/(\p{M}{2})\p{M}+/gu, "$1")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 export function checkChat(raw: string): ChatCheck {
   let text = [...tidyText(raw)].slice(0, MAX_CHAT_LENGTH).join("");
   if (!text) return { ok: false, reason: "empty" };
@@ -58,14 +49,10 @@ function censor(text: string): string {
   return out + text.slice(at);
 }
 
-/** A clean display name, or null if nothing usable is left. */
-export function checkName(raw: string): string | null {
-  const name = [...tidyText(raw).replace(/[^\p{L}\p{M}\p{N} _.'-]/gu, "")].slice(0, MAX_NAME_LENGTH).join("").trim();
-  if ([...name.replace(/[^\p{L}\p{N}]/gu, "")].length < 2) return null;
-  if (strict.hasMatch(name)) return null;
-  // Nobody may pose as staff.
-  if (/^(admin|moderator|mod|empyre|system|staff|bot)\b/i.test(name)) return null;
-  return name;
+/** The name to show, or null if it's empty, rude or pretending to be staff. */
+export function cleanName(raw: string): string | null {
+  const name = checkName(raw);
+  return name && !strict.hasMatch(name) ? name : null;
 }
 
 /** Allows a number of events in a sliding stretch of time. */

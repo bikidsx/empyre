@@ -53,7 +53,7 @@ const GROUND: Record<Dials["heat"], Ground> = {
   cold: { shore: "#7d8f8d", ground: "#6f8a80", peak: "#d5e0de", cliff: "#4c5b66" },
   mild: { shore: "#ecd3a0", ground: "#86a352", peak: "#5f8a4c", cliff: "#94765a" },
   hot: { shore: "#f1cd86", ground: "#dc9f52", peak: "#c27a3c", cliff: "#97502f" },
-  scorched: { shore: "#33262a", ground: "#54393a", peak: "#7a4c40", cliff: "#2a1f24" },
+  scorched: { shore: "#3a2e30", ground: "#6a5350", peak: "#96705d", cliff: "#3b3036" },
 };
 
 /** What grows there changes the colour of the soil, unless it's too hot or cold for plants. */
@@ -154,8 +154,8 @@ export function choosePalette(recipe: Recipe): Palette {
     sun: rgb(sky.sun, sky.gain),
     sunDisc: rgb(sky.sun, 6),
     ambientDay,
-    ambientNight: mixRgb(rgb("#263d57"), horizon, 0.05),
-    moon: dials.liquid === "lava" && dials.day === "endless-night" ? rgb("#6f8fb8", 0.12) : rgb("#8fb2da", 0.42),
+    ambientNight: mixRgb(rgb("#3a5878", dials.air === "none" ? 1.25 : 1), horizon, 0.05),
+    moon: dials.liquid === "lava" && dials.day === "endless-night" ? rgb("#6f8fb8", 0.12) : rgb("#8fb2da", 0.6),
     sea: warmSea ? rgb("#35b89c") : rgb(sea),
     seaDeep: warmSea ? rgb("#127a72") : rgb(seaDeep),
     seaGlow: rgb(seaGlow, glowGain),

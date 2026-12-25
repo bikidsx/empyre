@@ -1,0 +1,1201 @@
+import { Vector3 } from "three";
+import { flattenForward } from "../../shared/math/sphere";
+import { addScaled, copy, cross, distance, dot, length, normalize, scale, sub, vec3, type Vec3 } from "../../shared/math/vec3";
+import { Flag } from "../../shared/net/codec";
+import type { ReportReason, ServerMessage } from "../../shared/net/messages";
+import { OFFICIAL_PLANETS, type PlanetSpec } from "../../shared/planet/catalog";
+import { createClock, localHour, nextLightChange, readClock, sunHeight, TOWN, weatherStrength, type Clock } from "../../shared/planet/clock";
+import { offset } from "../../shared/planet/layout";
+import { World } from "../../shared/planet/world";
+import { PlanetRoom } from "../../shared/room/room";
+import { ACTION_IDS, ACTIONS, actionLine, ACTION_REACH, type ActionId } from "../../shared/sim/actions";
+import { stepComet, type Comet } from "../../shared/sim/comet";
+import { eyeOf, rayBody } from "../../shared/sim/combat";
+import { Button, MAX_HEALTH, MAX_SHIELD, TICK_DT } from "../../shared/sim/constants";
+import { FUEL_SECONDS } from "../../shared/sim/movement";
+import { activeGun, currentSpread, pelletDirection, WEAPON_IDS, weaponIndex, WEAPONS } from "../../shared/sim/weapons";
+import { SoundStage } from "../audio/sound";
+import { GLOWS, SUITS } from "../render/avatar-model";
+import { AvatarView } from "../render/avatar-view";
+import { Effects } from "../render/effects";
+import { MUZZLES } from "../render/gun-models";
+import type { Rgb } from "../render/palette";
+import { HEALTH_COLOR, pickupColor, PickupView } from "../render/pickup-view";
+import { QUALITY, Stage, type QualityLevel } from "../render/stage";
+import { Controls, type Press } from "./controls";
+import { Director, orbitShot, portraitShot, titleShot } from "./director";
+import { createHud, type ChatLine, type Hud, type Screen } from "./hud";
+import { Interpolator, type Seen } from "./interpolation";
+import { Labels, type LabelInput } from "./labels";
+import { guessQuality, Pacer } from "./pacer";
+import { Rig, type Sighting } from "./people";
+import type { Fired } from "./prediction";
+import { Session, type Profile, type Status } from "./session";
+import type { Store } from "./store";
+import { LocalTransport, SocketTransport } from "./transport";
+import { aimFrom, aimHelp, restingPitch, travelAngle, turnTowards, View, type AimHelp, type CameraPlacement } from "./view";
+
+export interface GameParts {
+  canvas: HTMLCanvasElement;
+  /** Names and speech bubbles go here, over the picture. */
+  labels: HTMLElement;
+  /** Receives touches and clicks meant for the world. */
+  surface: HTMLElement;
+}
+
+export interface GameSettings {
+  quality: QualityLevel | "auto";
+  volume: number;
+  lookSpeed: number;
+  invertY: boolean;
+  autoFire: boolean;
+}
+
+const ME = -1;
+const CHAT_KEPT = 60;
+const FEED_KEPT = 5;
+const FEED_SECONDS = 7;
+/** The title screen runs a whole day in this many seconds. */
+const TITLE_DAY_SECONDS = 52;
+const HUD_EVERY = 0.08;
+/** After a long stall, let the rest go. The server allows about this much at once. */
+const MOST_CATCH_UP = 0.25;
+/** How fast your body turns to face where you're running, in radians a second. */
+const TURN_SPEED = 13;
+
+/**
+ * The whole game on one canvas: the title, the planet you're looking at, and the
+ * planet you're on. React only draws buttons over the top and calls the methods
+ * at the end of this class.
+ */
+export class Game {
+  readonly hud: Store<Hud> = createHud();
+  readonly controls: Controls;
+  private readonly stage: Stage;
+  private readonly sound = new SoundStage();
+  private readonly labels: Labels;
+  private readonly view = new View();
+  private readonly director = new Director();
+  private pacer: Pacer;
+
+  private spec: PlanetSpec = OFFICIAL_PLANETS[0];
+  private world: World;
+  private effects!: Effects;
+  private avatars!: AvatarView;
+  private pickups!: PickupView;
+  private session: Session | null = null;
+  /** Bots strolling about behind the title. */
+  private backdrop: { room: PlanetRoom; people: Interpolator; due: number } | null = null;
+
+  private readonly rigs = new Map<number, Rig>();
+  private readonly comets = new Map<number, Comet>();
+  private seenNow = new Map<number, Seen>();
+  private readonly clock: Clock = createClock();
+  private titleTime = 0;
+  private seconds = 100;
+  private lastFrame = 0;
+  private sinceStep = 0;
+  private sinceHud = 0;
+  private frameHandle = 0;
+  private running = false;
+  private orbitTurn = 0;
+  private away = 0;
+  private nextSpec: PlanetSpec | null = null;
+  private myLook = 0;
+  private readonly drawn = vec3();
+  private readonly facing = vec3(1, 0, 0);
+  private readonly aim = vec3(1, 0, 0);
+  private readonly camera: CameraPlacement = { position: vec3(), look: vec3(1, 0, 0), up: vec3(0, 1, 0) };
+  private readonly focus = new Vector3(0, 0, 60);
+  private help: AimHelp = { slow: 1, pullX: 0, pullY: 0 };
+  private onTargetFor = 0;
+  private myRow = -1;
+  /** What's being pressed this step. */
+  private buttons = 0;
+  private cometTime = 0;
+  private readonly blocked = new Set<number>();
+  private readonly rows = new Map<number, number>();
+  private landed = false;
+  private respawnAt = 0;
+  private wasReloading = false;
+  private wasDead = false;
+  private lineKey = 0;
+  private readonly feedTimes = new Map<number, number>();
+  private bloodMoon = false;
+  private demoAction: { id: ActionId; until: number } | null = null;
+  private readonly watchVisibility = () => this.sound.setPaused(document.hidden);
+
+  constructor(private readonly parts: GameParts, private settings: GameSettings) {
+    this.stage = new Stage(parts.canvas);
+    this.labels = new Labels(parts.labels);
+    this.controls = new Controls(parts.surface);
+    this.controls.onPress = (press) => this.pressed(press);
+    this.controls.onTap = (x, y) => this.tapped(x, y);
+    this.hud.set({ touch: matchMedia("(pointer: coarse)").matches });
+    this.pacer = this.makePacer();
+    this.applySettings(settings);
+    this.world = new World(this.spec);
+    this.showWorld(this.spec, this.world);
+    this.startBackdrop();
+    // Open just before sunset, so the lights are about to come on.
+    this.titleTime = (3 + 0.69 - this.world.env.dayOffset) * this.world.env.dayLength;
+    document.addEventListener("visibilitychange", this.watchVisibility);
+  }
+
+  start(): void {
+    if (this.running) return;
+    this.running = true;
+    this.lastFrame = performance.now();
+    const loop = (now: number) => {
+      if (!this.running) return;
+      this.frameHandle = requestAnimationFrame(loop);
+      this.frame(now);
+    };
+    this.frameHandle = requestAnimationFrame(loop);
+  }
+
+  dispose(): void {
+    this.running = false;
+    cancelAnimationFrame(this.frameHandle);
+    document.removeEventListener("visibilitychange", this.watchVisibility);
+    this.session?.close();
+    this.controls.dispose();
+    this.labels.clear();
+    this.sound.dispose();
+    this.clearWorld();
+    this.stage.dispose();
+  }
+
+  // --- Settings ---
+
+  private makePacer(): Pacer {
+    const nav = navigator as Navigator & { deviceMemory?: number };
+    const automatic = this.settings.quality === "auto";
+    const level = this.settings.quality === "auto"
+      ? guessQuality({ touch: matchMedia("(pointer: coarse)").matches, cores: nav.hardwareConcurrency || 4, memory: nav.deviceMemory ?? 8 })
+      : this.settings.quality;
+    this.stage.setQuality(level);
+    this.stage.setSharpness(1);
+    this.avatars?.setDetail(QUALITY[level].detail);
+    return new Pacer({ level, sharpness: 1 }, automatic);
+  }
+
+  applySettings(settings: GameSettings): void {
+    const changed = settings.quality !== this.settings.quality;
+    this.settings = settings;
+    this.controls.settings = { lookSpeed: settings.lookSpeed, invertY: settings.invertY, autoFire: settings.autoFire };
+    this.sound.setVolume(settings.volume);
+    if (changed) this.pacer = this.makePacer();
+  }
+
+  // --- Loading planets ---
+
+  private clearWorld(): void {
+    for (const [id] of this.rigs) this.labels.remove(id);
+    this.rigs.clear();
+    this.comets.clear();
+    this.seenNow.clear();
+    if (!this.effects) return;
+    this.stage.scene.remove(this.effects.group, this.avatars.group, this.pickups.group);
+    this.stage.shadowScene.remove(this.avatars.casters);
+    this.effects.dispose();
+    this.avatars.dispose();
+    this.pickups.dispose();
+  }
+
+  private showWorld(spec: PlanetSpec, world: World): void {
+    this.clearWorld();
+    this.spec = spec;
+    this.world = world;
+    const { env } = this.stage.setPlanet(world);
+    env.values.uTime.value = this.seconds;
+    this.effects = new Effects(world, env);
+    this.avatars = new AvatarView(env);
+    this.avatars.setDetail(QUALITY[this.stage.quality].detail);
+    this.pickups = new PickupView(world, env);
+    this.stage.scene.add(this.effects.group, this.avatars.group, this.pickups.group);
+    this.stage.shadowScene.add(this.avatars.casters);
+    this.sound.setWorld(world);
+    this.hud.set({ planet: { id: spec.id, name: spec.name, law: spec.recipe.law } });
+  }
+
+  private startBackdrop(): void {
+    const room = new PlanetRoom({ spec: this.spec, world: this.world, crowd: 9, now: () => this.titleTime });
+    this.backdrop = { room, people: new Interpolator(), due: 0 };
+  }
+
+  // --- Every frame ---
+
+  private frame(now: number): void {
+    const real = (now - this.lastFrame) / 1000;
+    this.lastFrame = now;
+    const dt = Math.min(0.1, Math.max(0.0001, real));
+    this.seconds += dt;
+    const { clientWidth, clientHeight } = this.parts.canvas;
+    this.stage.resize(clientWidth, clientHeight);
+
+    const { screen } = this.hud.get();
+    if (screen === "play" && this.session) this.playFrame(this.session, dt, Math.min(MOST_CATCH_UP, Math.max(0, real)));
+    else this.menuFrame(screen, dt);
+
+    const pace = this.pacer.frame(real);
+    if (pace) {
+      if (pace.level !== this.stage.quality) {
+        this.stage.setQuality(pace.level);
+        this.avatars.setDetail(QUALITY[pace.level].detail);
+      }
+      this.stage.setSharpness(pace.sharpness);
+    }
+  }
+
+  private get aspect(): number {
+    return this.parts.canvas.clientWidth / Math.max(1, this.parts.canvas.clientHeight);
+  }
+
+  private menuFrame(screen: Screen, dt: number): void {
+    const { stage, world } = this;
+    const { env } = world;
+    const { camera } = stage;
+    if (screen === "title" || screen === "look") {
+      this.runTitleClock(screen, dt);
+      readClock(this.clock, env, this.titleTime);
+      this.stepBackdrop(dt);
+      this.avatars.begin();
+      const feet = this.standingSpot();
+      const forward = normalize(vec3(), sub(vec3(), offset(TOWN, -40, -9, env.radius), TOWN));
+      if (screen === "look") {
+        this.drawMyself(feet, forward, dt);
+        // Passers-by keep out of your portrait.
+        for (const [id, seen] of this.seenNow) if (distance(seen.position, feet) < 3.4) this.seenNow.delete(id);
+      }
+      this.drawPeople(this.seenNow, dt, false);
+      this.avatars.end();
+      const shot = screen === "title"
+        ? titleShot(world, this.aspect, this.seconds)
+        : portraitShot(world, new Vector3(feet.x, feet.y, feet.z), new Vector3(forward.x, forward.y, forward.z), this.aspect);
+      this.director.apply(camera, shot, screen, 1.5, dt);
+      this.focus.set(feet.x, feet.y, feet.z);
+    } else {
+      this.changePlanet(dt);
+      readClock(this.clock, env, Date.now());
+      // Keep to the sunny side, a little round from noon, so night is always in view.
+      const sunside = Math.atan2(this.clock.sun.x, this.clock.sun.z) + 0.85;
+      this.orbitTurn += dt * 0.05;
+      this.avatars.begin();
+      this.avatars.end();
+      this.director.apply(camera, orbitShot(world, this.aspect, sunside + Math.sin(this.orbitTurn) * 0.5, this.away, screen === "mixer"), screen === "mixer" ? "mixer" : "orbit", 1.4, dt);
+      this.focus.copy(camera.position).setLength(env.radius);
+    }
+    this.labels.update([], camera, 1, 1, this.seconds);
+    this.finishFrame(this.clock, dt, screen === "title" || screen === "look" ? this.titleTime : Date.now());
+  }
+
+  /** A day passes quickly behind the title. On the character screen it settles in the morning. */
+  private runTitleClock(screen: Screen, dt: number): void {
+    const { env } = this.world;
+    const speed = env.dayLength / TITLE_DAY_SECONDS;
+    const { phase } = this.clock;
+    if (screen === "title") this.titleTime += dt * speed;
+    else this.titleTime += dt * (phase > 0.33 && phase < 0.42 ? 1000 : speed * 5);
+  }
+
+  private stepBackdrop(dt: number): void {
+    const { backdrop } = this;
+    if (!backdrop) return;
+    backdrop.due += dt;
+    while (backdrop.due >= TICK_DT) {
+      backdrop.due -= TICK_DT;
+      backdrop.room.advance();
+      if (backdrop.room.tick % 4 === 0) backdrop.people.add(backdrop.room.watch(), this.seconds * 1000);
+      for (const r of backdrop.room.residents.values()) if (!this.rigs.has(r.id)) this.rigs.set(r.id, new Rig(r.id, r.look));
+    }
+    backdrop.people.advance(dt, this.seconds * 1000);
+    this.seenNow = backdrop.people.sample();
+  }
+
+  /** Where your character stands on the character screen. */
+  private standingSpot(): Vec3 {
+    const d = offset(TOWN, -5.6, -1.4, this.world.env.radius);
+    return scale(vec3(), d, this.world.terrain.radiusAt(d));
+  }
+
+  private drawMyself(feet: Vec3, forward: Vec3, dt: number): void {
+    if (this.demoAction && this.seconds > this.demoAction.until) this.demoAction = null;
+    const rig = this.rigFor(ME, this.myLook);
+    rig.update({
+      id: ME, look: this.myLook, position: feet, velocity: vec3(), forward, pitch: 0, flags: Flag.Grounded, weapon: 7,
+      action: this.demoAction ? ACTION_IDS.indexOf(this.demoAction.id) : 0,
+    }, this.world, this.clock, this.seconds, dt, true);
+    this.avatars.add(ME, rig.state, dt, 1);
+  }
+
+  private rigFor(id: number, look: number): Rig {
+    let rig = this.rigs.get(id);
+    if (!rig) this.rigs.set(id, (rig = new Rig(id, look)));
+    return rig;
+  }
+
+  /** Sends the old planet into the distance, swaps it, and brings the new one in. */
+  private changePlanet(dt: number): void {
+    if (this.nextSpec) {
+      this.away = Math.min(1, this.away + dt * 4.2);
+      if (this.away >= 1) {
+        const spec = this.nextSpec;
+        this.nextSpec = null;
+        this.showWorld(spec, new World(spec));
+      }
+    } else {
+      this.away = Math.max(0, this.away - dt * (0.5 + this.away * 3.4));
+    }
+  }
+
+  // --- Playing ---
+
+  /** `passed` is real time, so a slow frame still sends every step to the server. */
+  private playFrame(session: Session, dt: number, passed: number): void {
+    const { world, view } = this;
+    session.update(dt);
+    const { clock } = session;
+    this.seenNow = session.others.sample();
+    const ready = session.playing;
+
+    if (!ready) {
+      this.waitFrame(session, dt);
+      return;
+    }
+    if (!this.landed) this.touchDown(session);
+
+    const armed = session.exposed() && !session.dead;
+    this.look(dt);
+    this.sinceStep += passed;
+    while (this.sinceStep >= TICK_DT) {
+      this.sinceStep -= TICK_DT;
+      this.playStep(session, armed);
+    }
+
+    const { prediction } = session;
+    if (!session.dead) prediction.drawn(this.drawn, this.sinceStep, clock, dt);
+    if (this.wasDead && !session.dead) {
+      this.faceTown();
+      this.sound.play("respawn");
+    }
+    this.wasDead = session.dead;
+    view.moveTo(this.drawn);
+    const zoom = armed && this.buttons & Button.Focus ? WEAPONS[activeGun(prediction.arms).id].zoom : 1;
+    view.place(this.camera, this.drawn, world, dt, armed, zoom);
+    this.aimCamera(dt, zoom);
+
+    this.avatars.begin();
+    this.drawPeople(this.seenNow, dt, true);
+    this.drawSelf(session, dt, armed);
+    this.avatars.end();
+    this.updateRows();
+    this.flyComets(clock, dt);
+    this.drawLabels(session);
+    this.watchTarget(session, armed, dt);
+    this.focus.set(this.drawn.x, this.drawn.y, this.drawn.z);
+    this.finishFrame(clock, dt, session.time.serverTime());
+    this.updateHud(session, armed, dt);
+  }
+
+  /** Waiting in orbit, or for the first message: watch the planet from above. */
+  private waitFrame(session: Session, dt: number): void {
+    this.changePlanet(dt);
+    const { clock } = session;
+    this.orbitTurn += dt * 0.05;
+    this.avatars.begin();
+    this.drawPeople(this.seenNow, dt, false);
+    this.avatars.end();
+    const sunside = Math.atan2(clock.sun.x, clock.sun.z) + 0.85;
+    this.director.apply(this.stage.camera, orbitShot(this.world, this.aspect, sunside + Math.sin(this.orbitTurn) * 0.5, 0, false), "orbit", 1.2, dt);
+    this.focus.copy(this.stage.camera.position).setLength(this.world.env.radius);
+    this.labels.update([], this.stage.camera, 1, 1, this.seconds);
+    this.finishFrame(clock, dt, session.time.serverTime());
+    this.updateHud(session, false, dt);
+  }
+
+  private touchDown(session: Session): void {
+    this.landed = true;
+    const { body } = session.prediction;
+    copy(this.drawn, body.position);
+    this.view.moveTo(body.position);
+    this.view.face(sub(vec3(), offset(TOWN, 18, 0, this.world.env.radius), normalize(vec3(), body.position)));
+    this.view.pitch = restingPitch(this.world.env.radius);
+    copy(this.facing, this.view.forward);
+    this.sound.play("respawn");
+    this.controls.setEnabled(!this.hud.get().typing);
+  }
+
+  /** After a respawn, look into the action again. */
+  private faceTown(): void {
+    this.view.moveTo(this.drawn);
+    this.view.face(sub(vec3(), offset(TOWN, 4, 0, this.world.env.radius), this.view.up));
+    this.view.pitch = restingPitch(this.world.env.radius);
+  }
+
+  private look(dt: number): void {
+    const { view, controls } = this;
+    const turn = controls.takeTurn();
+    const { slow, pullX, pullY } = this.help;
+    const { fov } = this.stage.camera;
+    // Zoomed in, the same thumb movement turns less.
+    const zoomed = fov / 68;
+    view.turn(turn.x * slow * zoomed + pullX * dt, turn.y * slow * zoomed + pullY * dt);
+  }
+
+  /** One simulation step: read the controls, move, shoot. */
+  private playStep(session: Session, armed: boolean): void {
+    const { view, controls } = this;
+    const { prediction } = session;
+    const { body } = prediction;
+    const { moveX, moveY, amount } = controls;
+    let buttons = controls.takeButtons();
+    if (controls.touch && controls.settings.autoFire && armed && this.onTargetFor > 0.09) buttons |= Button.Fire;
+    if (!armed) buttons &= ~(Button.Fire | Button.Focus);
+    this.buttons = buttons;
+    if (session.dead) return;
+
+    const up = normalize(vec3(), body.position);
+    const heading = view.heading(vec3(), moveX, moveY);
+    if (armed) {
+      const eye = eyeOf(vec3(), body.position, up);
+      aimFrom(this.aim, eye, this.camera.position, this.camera.look, this.reach(eye));
+      flattenForward(this.facing, this.aim, up);
+    } else {
+      // Unarmed, your body turns to face where you're going and the camera roams free.
+      flattenForward(this.facing, this.facing, up);
+      if (amount > 0.05) turnTowards(this.facing, this.facing, flattenForward(vec3(), heading, up), up, TURN_SPEED * TICK_DT);
+      scale(this.aim, this.facing, Math.cos(view.pitch * 0.6));
+      addScaled(this.aim, this.aim, up, Math.sin(view.pitch * 0.6));
+    }
+    const angle = amount > 0.02 ? travelAngle(heading, this.aim, up) : 0;
+    const fired = session.step({ aim: this.aim, moveAngle: angle, moveAmount: amount, buttons });
+
+    const { result } = prediction;
+    if (result.jumped) this.sound.play("jump");
+    if (result.bounced) {
+      this.sound.play("bounce");
+      this.effects.dust(body.position, 0.6);
+    }
+    if (fired) this.showMyShot(session, fired);
+    const reloading = prediction.arms.reload > 0;
+    if (reloading && !this.wasReloading) this.sound.play("reload");
+    this.wasReloading = reloading;
+  }
+
+  /** How far away the thing under the crosshair is, measured from the camera. */
+  private reach(eye: Vec3): number {
+    const { position, look } = this.camera;
+    let reach = this.world.raycast(position, look, 140);
+    // Ignore anything between the camera and your own head.
+    if (reach < distance(position, eye) + 0.6) reach = 140;
+    for (const seen of this.seenNow.values()) {
+      if (seen.flags & Flag.Dead) continue;
+      const hit = rayBody(position, look, seen.position, normalize(vec3(), seen.position), reach);
+      if (hit && hit.distance > distance(position, eye)) reach = hit.distance;
+    }
+    return reach;
+  }
+
+  private showMyShot(session: Session, fired: Fired): void {
+    const gun = weaponIndex(fired.weapon);
+    const weapon = WEAPONS[fired.weapon];
+    const { body } = session.prediction;
+    const up = normalize(vec3(), body.position);
+    const eye = eyeOf(vec3(), body.position, up);
+    const muzzle = this.myRow >= 0 ? this.avatars.muzzle(vec3(), this.myRow, MUZZLES[gun]) : eye;
+    this.effects.muzzleFlash(muzzle, this.aim, gun);
+    this.sound.play(fired.weapon);
+    this.rigFor(ME, this.myLook).recoil = 1;
+    this.view.turn((Math.random() - 0.5) * weapon.kick * 0.5, weapon.kick);
+    if (fired.weapon === "comet") {
+      this.effects.shake = Math.min(1, this.effects.shake + 0.25);
+      return;
+    }
+    const direction = vec3();
+    for (let pellet = 0; pellet < weapon.pellets; pellet++) {
+      pelletDirection(direction, this.aim, fired.spread, session.id, fired.shot, pellet);
+      this.showBullet(eye, muzzle, direction, gun, ME);
+    }
+  }
+
+  /** Draws one bullet's streak and what it hits. */
+  private showBullet(eye: Vec3, muzzle: Vec3, direction: Vec3, gun: number, shooter: number): void {
+    let reach = this.world.raycast(eye, direction, 130);
+    let person = false;
+    for (const seen of this.seenNow.values()) {
+      if (seen.id === shooter || seen.flags & Flag.Dead) continue;
+      const hit = rayBody(eye, direction, seen.position, normalize(vec3(), seen.position), reach);
+      if (hit) {
+        reach = hit.distance;
+        person = true;
+      }
+    }
+    const end = addScaled(vec3(), eye, direction, reach);
+    this.effects.tracer(muzzle, end, gun);
+    if (reach < 129 && !person) this.effects.impact(end, direction);
+  }
+
+  private aimCamera(dt: number, zoom: number): void {
+    const { camera } = this.stage;
+    const { position, look, up } = this.camera;
+    const base = this.aspect < 1 ? 76 : 66;
+    const wanted = (Math.atan(Math.tan((base * Math.PI) / 360) / zoom) * 360) / Math.PI;
+    const shake = this.effects.shake ** 2 * 0.05;
+    const wobble = (n: number) => (Math.sin(this.seconds * 47 * n) + Math.sin(this.seconds * 31 * n + 1.3)) * shake * 0.5;
+    const target = new Vector3(position.x + look.x, position.y + look.y, position.z + look.z);
+    const helper = new Vector3(position.x, position.y, position.z);
+    camera.up.set(up.x, up.y, up.z);
+    const before = camera.quaternion.clone();
+    camera.position.copy(helper);
+    camera.lookAt(target);
+    camera.rotateX(wobble(1));
+    camera.rotateY(wobble(1.13));
+    const rotation = camera.quaternion.clone();
+    camera.quaternion.copy(before);
+    const fov = this.director.flying ? wanted : camera.fov + (wanted - camera.fov) * (1 - Math.exp(-dt * 16));
+    this.director.apply(camera, { position: helper, rotation, fov }, "play", 1.9, dt);
+  }
+
+  // --- Drawing people ---
+
+  private drawPeople(seen: Map<number, Seen>, dt: number, sounds: boolean): void {
+    this.rows.clear();
+    const eye = this.stage.camera.position;
+    for (const person of seen.values()) {
+      if (person.flags & Flag.Dead) continue;
+      const known = this.session?.people.get(person.id);
+      if (this.session && !known) continue;
+      const rig = this.rigs.get(person.id) ?? this.rigFor(person.id, known?.look ?? 0);
+      const state = rig.update({ ...person, look: 0 } as Sighting, this.world, this.session?.clock ?? this.clock, this.seconds, dt, false);
+      rig.setLeads(person.id > (this.session?.id ?? 0));
+      rig.seenAt = this.seconds;
+      const metres = distance(person.position, eye);
+      const row = this.avatars.add(person.id, state, dt, metres);
+      if (row >= 0) this.rows.set(person.id, row);
+      if (!sounds) continue;
+      this.liveliness(rig, person, metres);
+      if (rig.shots > 0) this.showTheirShot(person, row);
+    }
+    for (const [id, rig] of this.rigs) {
+      if (id !== ME && this.seconds - rig.seenAt > 30 && !this.session?.people.has(id) && !this.backdrop) {
+        this.rigs.delete(id);
+        this.avatars.forget(id);
+        this.labels.remove(id);
+      }
+    }
+  }
+
+  /** Footsteps, landings, splashes and jet flames. */
+  private liveliness(rig: Rig, person: { position: Vec3; flags: number }, metres: number): void {
+    if (metres > 40) return;
+    const { position } = person;
+    const loud = metres < 1 ? 0.7 : 0.55;
+    if (rig.stepped && metres < 22) {
+      const icy = this.world.seaRadius > 0 && Math.abs(length(position) - this.world.seaRadius) < 0.05;
+      this.sound.play(icy ? "step-ice" : "step", position, loud);
+      if (rig.state.pose.speed > 6 && metres < 14) this.effects.dust(position, 0);
+    }
+    if (rig.landed > 3) {
+      this.sound.play("land", position, Math.min(1, rig.landed / 12));
+      this.effects.dust(position, Math.min(1, rig.landed / 14));
+    }
+    if (rig.splashed) {
+      this.sound.play("splash", position, 0.8);
+      this.effects.splash(position);
+    }
+  }
+
+  private updateRows(): void {
+    // Flames come out of the jetpacks, so they need this frame's poses.
+    const nozzle = vec3();
+    const emit = (row: number, feet: Vec3) => {
+      const up = normalize(vec3(), feet);
+      for (const side of [-1, 1] as const) this.effects.jetFlame(this.avatars.nozzle(nozzle, row, side), up);
+    };
+    for (const [id, row] of this.rows) {
+      const rig = this.rigs.get(id);
+      if (rig?.state.pose.jetting) emit(row, rig.state.position);
+    }
+    const mine = this.rigs.get(ME);
+    if (mine?.state.pose.jetting && this.myRow >= 0) emit(this.myRow, mine.state.position);
+  }
+
+  private showTheirShot(person: Seen, row: number): void {
+    const up = normalize(vec3(), person.position);
+    const eye = eyeOf(vec3(), person.position, up);
+    const aim = scale(vec3(), flattenForward(vec3(), person.forward, up), Math.cos(person.pitch));
+    addScaled(aim, aim, up, Math.sin(person.pitch));
+    const id = WEAPON_IDS[person.weapon];
+    const weapon = WEAPONS[id];
+    const muzzle = row >= 0 ? this.avatars.muzzle(vec3(), row, MUZZLES[person.weapon]) : eye;
+    this.effects.muzzleFlash(muzzle, aim, person.weapon);
+    this.sound.play(id, person.position);
+    const direction = vec3();
+    for (let pellet = 0; pellet < weapon.pellets; pellet++) {
+      pelletDirection(direction, aim, weapon.spread, person.id, Math.floor(this.seconds * 100), pellet);
+      this.showBullet(eye, muzzle, direction, person.weapon, person.id);
+    }
+  }
+
+  private drawSelf(session: Session, dt: number, armed: boolean): void {
+    this.myRow = -1;
+    if (session.dead) return;
+    const { body, result, arms, action } = session.prediction;
+    const rig = this.rigFor(ME, this.myLook);
+    const flags = (body.grounded ? Flag.Grounded : 0) | (result.jetting ? Flag.Jetting : 0) | (this.buttons & Button.Focus ? Flag.Focus : 0) |
+      (session.self?.protected ? Flag.Protected : 0) | (arms.reload > 0 ? Flag.Reloading : 0) | (result.depth > 0.3 ? Flag.Wet : 0);
+    const sighting: Sighting = {
+      id: ME, look: this.myLook, position: this.drawn, velocity: body.velocity, forward: this.facing,
+      pitch: Math.asin(Math.max(-1, Math.min(1, dot(this.aim, normalize(vec3(), body.position))))),
+      flags, weapon: armed ? weaponIndex(activeGun(arms).id) : 7, action,
+    };
+    const state = rig.update(sighting, this.world, session.clock, this.seconds, dt, true);
+    const partner = action ? [...this.seenNow.values()].find((p) => p.action === action && distance(p.position, this.drawn) < 1.6) : undefined;
+    if (partner) {
+      // Sharing a moment: face each other, wherever the camera is looking.
+      state.forward = flattenForward(vec3(), sub(vec3(), partner.position, this.drawn), normalize(vec3(), this.drawn));
+      copy(this.facing, state.forward);
+      rig.setLeads(session.id > partner.id);
+    }
+    this.liveliness(rig, sighting, 0.5);
+    // Hide yourself when the camera is squeezed right up behind your head.
+    if (distance(this.stage.camera.position, eyeOf(vec3(), this.drawn, normalize(vec3(), this.drawn))) < 0.75) return;
+    this.myRow = this.avatars.add(ME, state, dt, 1);
+  }
+
+  private drawLabels(session: Session): void {
+    const people: LabelInput[] = [];
+    const eye = this.camera.position;
+    const armed = session.exposed();
+    const turn = Math.floor(this.seconds * 6);
+    for (const seen of this.seenNow.values()) {
+      const person = session.people.get(seen.id);
+      if (!person) continue;
+      const rig = this.rigs.get(seen.id);
+      // Check what's hidden behind hills a few times a second, not every frame.
+      if (rig && (turn + seen.id) % 6 === 0) {
+        rig.hidden = !this.world.canSee(eye, addScaled(vec3(), seen.position, normalize(vec3(), seen.position), 1.6));
+      }
+      people.push({
+        id: seen.id, name: person.name, bot: person.bot, feet: seen.position,
+        condition: armed && seen.weapon !== 7 ? seen.condition : null,
+        visible: !(seen.flags & Flag.Dead) && !rig?.hidden,
+      });
+    }
+    this.labels.update(people, this.stage.camera, this.parts.canvas.clientWidth, this.parts.canvas.clientHeight, this.seconds);
+  }
+
+  /** Is the crosshair on someone? Drives aim help, automatic fire and the crosshair's colour. */
+  private watchTarget(session: Session, armed: boolean, dt: number): void {
+    const { controls } = this;
+    if (!armed) {
+      this.help = { slow: 1, pullX: 0, pullY: 0 };
+      this.onTargetFor = 0;
+      return;
+    }
+    const targets = [...this.seenNow.values()].filter((p) => p.weapon !== 7 && !(p.flags & (Flag.Dead | Flag.Protected)) && !this.rigs.get(p.id)?.hidden);
+    const chests = targets.map((p) => ({ chest: addScaled(vec3(), p.position, normalize(vec3(), p.position), 1.05) }));
+    this.help = controls.touch ? aimHelp(this.view, this.camera.position, chests) : { slow: 1, pullX: 0, pullY: 0 };
+
+    const { body, arms } = session.prediction;
+    const eye = eyeOf(vec3(), body.position, normalize(vec3(), body.position));
+    const gun = activeGun(arms);
+    const range = gun.id === "comet" ? 0 : Math.min(70, WEAPONS[gun.id].farRange * 1.15);
+    let on = false;
+    for (const p of targets) {
+      const hit = rayBody(eye, this.aim, p.position, normalize(vec3(), p.position), range);
+      if (hit && this.world.raycast(eye, this.aim, hit.distance) >= hit.distance - 0.05) on = true;
+    }
+    this.onTargetFor = on ? this.onTargetFor + dt : 0;
+  }
+
+  // --- Rockets and the rest of the picture ---
+
+  private flyComets(clock: Clock, dt: number): void {
+    this.cometTime += dt;
+    while (this.cometTime >= TICK_DT) {
+      this.cometTime -= TICK_DT;
+      for (const [id, comet] of this.comets) if (stepComet(comet, this.world, clock, TICK_DT)) this.comets.delete(id);
+    }
+  }
+
+  private finishFrame(clock: Clock, dt: number, timeMs: number): void {
+    const { stage, effects, world } = this;
+    const { camera } = stage;
+    const comets = [...this.comets.values()];
+    effects.drawComets(comets);
+    this.pickups.update(this.seconds);
+    effects.update(this.seconds, dt, clock, camera, timeMs);
+    stage.render(clock, this.seconds, dt, this.focus);
+
+    if (clock.bloodMoon && !this.bloodMoon && this.session) {
+      this.sound.play("blood-moon");
+      if (this.spec.recipe.law === "wild") this.news("The Blood Moon is up. Daylight won't protect you until dawn.");
+    }
+    this.bloodMoon = clock.bloodMoon;
+
+    const ear = camera.position;
+    const right = new Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+    const altitude = length(ear) - world.env.radius;
+    let nearest: number | null = null;
+    for (const comet of comets) nearest = Math.min(nearest ?? Infinity, distance(comet.position, ear));
+    const floor = world.props.find((prop) => prop.kind === "dance-floor");
+    const inWorld = altitude < 60;
+    this.sound.update({
+      ear, right, seconds: this.seconds, sunHeight: sunHeight(clock, normalize(vec3(), ear)),
+      jetting: this.session?.prediction.result.jetting === true && !this.session.dead,
+      rocket: nearest === null ? null : { metres: nearest },
+      danceFloor: floor && inWorld ? distance(floor.position, ear) : Infinity,
+      rainStrength: this.isWet && inWorld ? weatherStrength(timeMs) : 0,
+      sandstorm: world.env.weather === "sandstorm",
+      lavaMetres: world.env.liquid === "lava" && inWorld ? Math.max(0, length(ear) - world.seaRadius) + world.depthAt(normalize(vec3(), ear)) * -0.5 : Infinity,
+      altitude: inWorld ? Math.max(0, altitude) : 0,
+    });
+  }
+
+  private get isWet(): boolean {
+    const { weather } = this.world.env;
+    return weather === "rain" || weather === "lightning" || weather === "sandstorm";
+  }
+
+  // --- What the server says ---
+
+  private heard(session: Session, message: ServerMessage): void {
+    const { effects, sound, hud } = this;
+    const name = (id: number | null) => (id === session.id ? "You" : (id !== null && session.people.get(id)?.name) || "Someone");
+    switch (message.t) {
+      case "chat":
+        this.labels.say(message.from, message.text, this.seconds);
+        this.addLine({ kind: "say", from: message.from, text: message.text });
+        if (message.from !== session.id) sound.play("chat");
+        break;
+      case "acted": {
+        const action = ACTIONS[message.action]!;
+        const line = actionLine(action, name(message.from), message.to === session.id ? "you" : name(message.to));
+        const mine = message.from === session.id || message.to === session.id;
+        // Bots amusing themselves aren't news.
+        const talkedAbout = mine || session.people.get(message.from)?.bot === false;
+        if (talkedAbout) this.addLine({ kind: "act", from: message.from, text: message.from === session.id ? line.replace(/^You (\S+)/, (_, verb: string) => `You ${plain(verb)}`) : line, mine });
+        this.showAction(session, message.from, message.to, message.action);
+        break;
+      }
+      case "ask":
+        hud.set({ ask: { from: message.from, name: name(message.from), action: message.action, question: ACTIONS[message.action]!.question ?? "" } });
+        sound.play("ask");
+        break;
+      case "notice":
+        this.addLine({ kind: "notice", from: null, text: message.text });
+        break;
+      case "hurt": {
+        const { hurts } = hud.get();
+        let angle: number | null = null;
+        if (message.from) {
+          const up = this.view.up;
+          const toward = flattenForward(vec3(), sub(vec3(), message.from, this.drawn), up);
+          const right = this.view.right(vec3());
+          angle = Math.atan2(dot(toward, right), dot(toward, this.view.forward));
+        }
+        hud.set({ hurts: hurts + 1, hurtAngle: angle });
+        this.rigFor(ME, this.myLook).hurt = 1;
+        effects.shake = Math.min(1, effects.shake + Math.min(0.5, message.amount / 90));
+        sound.play("hurt");
+        break;
+      }
+      case "hit": {
+        hud.set({ hits: hud.get().hits + 1, lastHit: message.killed ? "kill" : message.head ? "head" : "body" });
+        sound.play(message.head ? "headshot" : "hit");
+        const rig = this.rigs.get(message.target);
+        const seen = this.seenNow.get(message.target);
+        if (rig && seen) {
+          rig.hurt = 1;
+          effects.hit(addScaled(vec3(), seen.position, normalize(vec3(), seen.position), message.head ? 1.55 : 1.05), GLOWS[rig.look.glow]);
+        }
+        break;
+      }
+      case "kill":
+        this.showKill(session, message);
+        break;
+      case "respawn":
+        this.respawnAt = message.at;
+        break;
+      case "comet": {
+        const comet: Comet = { ...message, position: { ...message.position }, velocity: { ...message.velocity } };
+        // Catch up on the time the message spent travelling.
+        const late = Math.max(0, Math.min(20, Math.round((session.time.ping / 2000) / TICK_DT)));
+        for (let i = 0; i < late; i++) stepComet(comet, this.world, session.clock, TICK_DT);
+        this.comets.set(message.id, comet);
+        if (message.owner !== session.id) sound.play("comet", message.position);
+        break;
+      }
+      case "boom":
+        if (message.comet !== null) this.comets.delete(message.comet);
+        effects.explode(message.at, message.big);
+        effects.shakeFrom(message.at, this.drawn, message.big ? 1.2 : 0.9);
+        sound.play("boom", message.at, 1.4);
+        break;
+      case "pickup":
+        this.pickups.setTaken(message.index, !message.back);
+        if (message.by !== null) this.showPickup(message.index, message.by === session.id);
+        break;
+      case "hazard": {
+        const seconds = Math.max(0.1, session.secondsUntil(message.lands));
+        effects.warn(message.kind, message.at, seconds);
+        if (message.kind === "lightning") {
+          setTimeout(() => {
+            if (this.session !== session) return;
+            sound.play("thunder", message.at, 1.5);
+            effects.shakeFrom(message.at, this.drawn, 0.8);
+          }, seconds * 1000);
+        }
+        break;
+      }
+      case "round":
+        sound.play(message.round.phase === "break" ? "round-end" : "round-start");
+        hud.set({ showScores: message.round.phase === "break" });
+        break;
+      case "joined":
+        if (!message.person.bot && message.person.id !== session.id) this.news(`${message.person.name} landed`);
+        break;
+      case "left": {
+        const person = session.people.get(message.id);
+        if (person && !person.bot) this.news(`${person.name} left`);
+        session.people.delete(message.id);
+        if (hud.get().person?.id === message.id) hud.set({ person: null });
+        if (hud.get().ask?.from === message.id) hud.set({ ask: null });
+        this.labels.remove(message.id);
+        break;
+      }
+      case "welcome":
+        for (const index of this.world.pickups.keys()) this.pickups.setTaken(index, session.taken.has(index));
+        break;
+    }
+  }
+
+  private showAction(session: Session, from: number, to: number | null, action: ActionId): void {
+    const at = (id: number) => (id === session.id ? this.drawn : this.seenNow.get(id)?.position);
+    const place = at(from);
+    if (!place) return;
+    const chest = addScaled(vec3(), place, normalize(vec3(), place), 1.4);
+    if (action === "slap") this.sound.play("slap", chest);
+    if (action === "high-five") setTimeout(() => this.sound.play("slap", chest, 0.6), 480);
+    if ((action === "hug" || action === "kiss") && to !== null) {
+      this.effects.sparkle(chest, action === "kiss" ? [1, 0.42, 0.5] : [1, 0.8, 0.45]);
+      this.sound.play("sparkle", chest);
+    }
+  }
+
+  private showPickup(index: number, mine: boolean): void {
+    const { position, direction, kind } = this.world.pickups[index];
+    const at = addScaled(vec3(), position, direction, 0.8);
+    this.effects.sparkle(at, kind.type === "health" ? HEALTH_COLOR : pickupColor(this.pickups.types[index]));
+    this.sound.play(kind.type === "health" ? "heal" : "pickup", mine ? undefined : at);
+  }
+
+  private showKill(session: Session, message: Extract<ServerMessage, { t: "kill" }>): void {
+    const { killer, victim } = message;
+    const mine = killer === session.id || victim === session.id;
+    const look = this.rigs.get(victim === session.id ? ME : victim)?.look;
+    const place = victim === session.id ? this.drawn : this.seenNow.get(victim)?.position;
+    if (place && look) {
+      this.effects.stardust(place, [SUITS[look.suit], GLOWS[look.glow]]);
+      this.sound.play("death", place, victim === session.id ? 0.9 : 0.7);
+    }
+    if (killer === session.id) this.sound.play("kill");
+    const key = ++this.lineKey;
+    const title = (id: number | null, me = "You") => (id === null ? null : id === session.id ? me : session.people.get(id)?.name ?? "Someone");
+    this.feedTimes.set(key, this.seconds);
+    this.hud.set({
+      feed: [...this.hud.get().feed, { key, killer: title(killer), victim: title(victim, killer === null ? "You" : "you") ?? "Someone", how: message.how, head: message.head, mine }].slice(-FEED_KEPT),
+      ...(victim === session.id ? { killedBy: killer === null ? null : title(killer) } : {}),
+    });
+  }
+
+  private news(text: string): void {
+    this.addLine({ kind: "news", from: null, text });
+  }
+
+  private addLine(line: { kind: ChatLine["kind"]; from: number | null; text: string; mine?: boolean }): void {
+    const { session } = this;
+    const mine = line.mine ?? (line.from !== null && line.from === session?.id);
+    const rig = line.from === null ? undefined : this.rigs.get(line.from === session?.id ? ME : line.from);
+    const look = rig?.look ?? null;
+    const full: ChatLine = {
+      key: ++this.lineKey, kind: line.kind, from: line.from, text: line.text, mine,
+      name: line.from === null ? "" : line.from === session?.id ? "You" : session?.people.get(line.from)?.name ?? "Someone",
+      color: look ? cssColor(SUITS[look.suit]) : "",
+    };
+    this.hud.set({ chat: [...this.hud.get().chat, full].slice(-CHAT_KEPT) });
+  }
+
+  // --- The numbers on screen ---
+
+  private updateHud(session: Session, armed: boolean, dt: number): void {
+    this.sinceHud += dt;
+    const { controls, hud } = this;
+    // The thumbstick follows the thumb, so it can't wait.
+    hud.set({ stick: controls.stick, touch: controls.touch, onTarget: this.onTargetFor > 0 });
+    if (this.sinceHud < HUD_EVERY) return;
+    this.sinceHud = 0;
+
+    const { self, prediction, round } = session;
+    const { env } = this.world;
+    const up = normalize(vec3(), prediction.body.position);
+    const now = session.time.serverTime();
+    const change = nextLightChange(env, now, up);
+    const gun = activeGun(prediction.arms);
+    const second = prediction.arms.guns.find((g) => g !== gun);
+    const law = this.spec.recipe.law;
+    let people = 0;
+    let bots = 0;
+    for (const person of session.scores.keys()) {
+      if (session.people.get(person)?.bot) bots++;
+      else people++;
+    }
+    const scores = [...session.scores.values()]
+      .filter((s) => session.people.has(s.id))
+      .map((s) => ({ ...s, name: session.people.get(s.id)!.name, bot: session.people.get(s.id)!.bot, me: s.id === session.id }))
+      .sort((a, b) => b.kills - a.kills || a.deaths - b.deaths || a.id - b.id);
+    const state = hud.get();
+    const feed = state.feed.filter((line) => this.seconds - (this.feedTimes.get(line.key) ?? 0) < FEED_SECONDS);
+    const card = state.person;
+    const cardSeen = card && this.seenNow.get(card.id);
+    const canFly = law !== "warzone" && !armed && !session.dead;
+
+    hud.set({
+      myId: session.id,
+      health: Math.ceil(self?.health ?? MAX_HEALTH), shield: Math.ceil(self?.shield ?? MAX_SHIELD), dead: session.dead,
+      respawnIn: session.dead ? Math.max(0, Math.ceil((this.respawnAt - now) / 1000)) : 0,
+      ...(self ? sameGun(state.gun, {
+        id: gun.id, name: WEAPONS[gun.id].name, rounds: gun.rounds, spare: gun.spare, reloading: prediction.arms.reload > 0,
+        second: second ? WEAPONS[second.id].name : null,
+      }) : {}),
+      fuel: Math.round((prediction.body.fuel / FUEL_SECONDS) * 40) / 40,
+      safety: law === "haven" ? "haven" : armed || session.dead ? "exposed" : this.world.inTownSquare(up) ? "town" : law === "wild" ? "light" : "exposed",
+      lightIn: change ? Math.round(change.inMs / 1000) : null, lightTo: change?.to ?? "dark",
+      hour: Math.round(localHour(env, session.clock, up) * 12) / 12,
+      bloodMoon: session.clock.bloodMoon,
+      people, bots, round,
+      roundLeft: round.phase === "open" ? 0 : Math.max(0, Math.ceil((round.endsAt - now) / 1000)),
+      ...(sameScores(state.scores, scores) ? {} : { scores }),
+      ...(feed.length === state.feed.length ? {} : { feed }),
+      ...(card && cardSeen ? { person: samePerson(card, { ...card, close: distance(cardSeen.position, this.drawn) < ACTION_REACH, canFly }) } : {}),
+      spread: Math.round(currentSpread(prediction.arms, this.buttons) * 400) / 400,
+      zoomed: armed && (this.buttons & Button.Focus) !== 0,
+      ping: Math.round(session.time.ping), fps: this.pacer.fps,
+    });
+  }
+
+  // --- Controls that aren't movement ---
+
+  private pressed(press: Press): void {
+    const { hud } = this;
+    if (hud.get().screen !== "play") return;
+    switch (press) {
+      case "chat": return this.setTyping(true);
+      case "actions": return this.openActions(!hud.get().actionsOpen);
+      case "scores-on": return hud.set({ showScores: true });
+      case "scores-off": return hud.set({ showScores: hud.get().round.phase === "break" });
+      case "menu": return this.openMenu(true);
+      case "wave": return this.act("wave");
+      case "person": {
+        const id = this.pick(0, 0, 12);
+        if (id !== null) this.openPerson(id);
+        return;
+      }
+    }
+  }
+
+  private tapped(x: number, y: number): void {
+    const { clientWidth, clientHeight } = this.parts.canvas;
+    if (this.hud.get().screen !== "play" || this.session?.exposed()) return;
+    const id = this.pick((x / clientWidth) * 2 - 1, 1 - (y / clientHeight) * 2, 26);
+    if (id !== null) this.openPerson(id);
+  }
+
+  /** Who is under a point on screen? Forgiving, because thumbs are. */
+  private pick(x: number, y: number, reach: number): number | null {
+    const { camera } = this.stage;
+    const ray = new Vector3(x, y, 0.5).unproject(camera).sub(camera.position).normalize();
+    let best: number | null = null;
+    let bestScore = 0.09;
+    for (const seen of this.seenNow.values()) {
+      const chest = addScaled(vec3(), seen.position, normalize(vec3(), seen.position), 1);
+      const to = sub(vec3(), chest, camera.position);
+      const metres = length(to);
+      if (metres > reach || this.rigs.get(seen.id)?.hidden) continue;
+      const aside = length(cross(vec3(), to, ray)) / metres;
+      const score = aside - 0.45 / metres;
+      if (dot(to, ray) > 0 && score < bestScore) {
+        bestScore = score;
+        best = seen.id;
+      }
+    }
+    return best;
+  }
+
+  // --- For the interface ---
+
+  /** Call from a tap or key press, so the browser allows sound. */
+  wakeSound(): void {
+    this.sound.start();
+  }
+
+  tick(name: "tap" | "sparkle" = "tap"): void {
+    this.sound.play(name);
+  }
+
+  show(screen: Screen): void {
+    this.hud.set({ screen });
+  }
+
+  setLook(look: number, greet = false): void {
+    this.myLook = look;
+    this.rigs.delete(ME);
+    if (greet) this.demoAction = { id: "wave", until: this.seconds + 2.2 };
+  }
+
+  /** Shows a planet from space, on the galaxy and Mixer screens. */
+  preview(spec: PlanetSpec, atOnce = false): void {
+    if (spec.id === (this.nextSpec ?? this.spec).id) return;
+    this.backdrop = null;
+    if (atOnce) {
+      this.nextSpec = null;
+      this.showWorld(spec, new World(spec));
+    } else {
+      this.nextSpec = spec;
+    }
+  }
+
+  /** Goes to a planet. Without a server address, it runs here with bots. */
+  land(spec: PlanetSpec, profile: Profile, server: string | null): void {
+    this.session?.close();
+    this.backdrop = null;
+    this.nextSpec = null;
+    if (spec.id !== this.spec.id || this.rigs.size > 0) this.showWorld(spec, spec.id === this.spec.id ? this.world : new World(spec));
+    this.landed = false;
+    this.myLook = profile.look;
+    this.sinceStep = 0;
+    this.feedTimes.clear();
+    this.hud.set({
+      screen: "play", practice: server === null, status: { is: "connecting" }, chat: [], feed: [], ask: null, person: null, killedBy: null,
+      typing: false, actionsOpen: false, menuOpen: false, showScores: false, dead: false, scores: [],
+    });
+    const world = this.world;
+    const session: Session = new Session({
+      spec, world, profile,
+      connect: () => (server === null ? new LocalTransport(new PlanetRoom({ spec, world })) : new SocketTransport(server)),
+      onStatus: (status) => this.statusChanged(status),
+      onMessage: (message) => {
+        if (this.session === session || this.session === null) this.heard(session, message);
+      },
+    });
+    this.session = session;
+    this.hud.set({ status: session.status });
+  }
+
+  private statusChanged(status: Status): void {
+    this.hud.set({ status });
+    if (status.is === "ended") this.controls.setEnabled(false);
+  }
+
+  /** Back to space. */
+  leave(to: Screen = "galaxy"): void {
+    this.session?.close();
+    this.session = null;
+    this.controls.setEnabled(false);
+    this.labels.clear();
+    this.rigs.clear();
+    this.comets.clear();
+    this.landed = false;
+    this.away = 0;
+    this.hud.set({ screen: to, status: null, menuOpen: false, typing: false, actionsOpen: false, person: null, ask: null, showScores: false });
+  }
+
+  setTyping(typing: boolean): void {
+    this.hud.set({ typing, actionsOpen: false, person: null });
+    this.controls.setEnabled(!typing && this.landed);
+  }
+
+  openActions(open: boolean): void {
+    this.hud.set({ actionsOpen: open, person: null });
+  }
+
+  openMenu(open: boolean): void {
+    this.hud.set({ menuOpen: open, person: null, actionsOpen: false });
+    this.controls.setEnabled(!open && this.landed);
+  }
+
+  openPerson(id: number): void {
+    const person = this.session?.people.get(id);
+    if (!person) return;
+    const seen = this.seenNow.get(id);
+    this.hud.set({
+      actionsOpen: false,
+      person: {
+        id, name: person.name, bot: person.bot, blocked: this.blocked.has(id),
+        close: seen ? distance(seen.position, this.drawn) < ACTION_REACH : false,
+        canFly: this.spec.recipe.law !== "warzone" && !this.session!.exposed(),
+      },
+    });
+    if (!this.controls.touch) this.controls.setEnabled(false);
+  }
+
+  closePerson(): void {
+    this.hud.set({ person: null });
+    const { typing, menuOpen } = this.hud.get();
+    this.controls.setEnabled(!typing && !menuOpen && this.landed);
+  }
+
+  say(text: string): void {
+    if (text.trim()) this.session?.say({ t: "chat", text });
+  }
+
+  act(action: ActionId, target?: number): void {
+    this.session?.say(target === undefined ? { t: "act", action } : { t: "act", action, target });
+  }
+
+  answer(yes: boolean): void {
+    const { ask } = this.hud.get();
+    if (ask) this.session?.say({ t: "reply", from: ask.from, yes });
+    this.hud.set({ ask: null });
+  }
+
+  flyTo(id: number): void {
+    this.session?.say({ t: "hop", target: id });
+  }
+
+  block(id: number, on: boolean): void {
+    if (on) this.blocked.add(id);
+    else this.blocked.delete(id);
+    this.session?.say({ t: "block", target: id, on });
+    const card = this.hud.get().person;
+    if (card?.id === id) this.hud.set({ person: { ...card, blocked: on } });
+  }
+
+  report(id: number, reason: ReportReason): void {
+    this.blocked.add(id);
+    this.session?.say({ t: "report", target: id, reason });
+  }
+}
+
+/** "waves" becomes "wave", for lines about you. */
+function plain(verb: string): string {
+  const special: Record<string, string> = { "high-fives": "high-five", kisses: "kiss" };
+  return special[verb] ?? verb.replace(/s$/, "");
+}
+
+function cssColor(c: Rgb): string {
+  const channel = (v: number) => Math.round((v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055) * 255);
+  return `rgb(${channel(c[0])} ${channel(c[1])} ${channel(c[2])})`;
+}
+
+const sameGun = (old: Hud["gun"], next: NonNullable<Hud["gun"]>): Partial<Hud> =>
+  old && old.id === next.id && old.rounds === next.rounds && old.spare === next.spare && old.reloading === next.reloading && old.second === next.second
+    ? {} : { gun: next };
+
+const sameScores = (a: Hud["scores"], b: Hud["scores"]): boolean =>
+  a.length === b.length && a.every((row, i) => row.id === b[i].id && row.kills === b[i].kills && row.deaths === b[i].deaths);
+
+const samePerson = (a: NonNullable<Hud["person"]>, b: NonNullable<Hud["person"]>): NonNullable<Hud["person"]> =>
+  a.close === b.close && a.canFly === b.canFly ? a : b;

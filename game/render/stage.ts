@@ -21,13 +21,14 @@ interface Quality {
   pixelRatio: number;
   shadowSize: number;
   bloom: boolean;
-  grass: number;
+  /** 0 to 1. Share of the grass, and of the detailed characters. */
+  detail: number;
 }
 
 export const QUALITY: Record<QualityLevel, Quality> = {
-  low: { pixelRatio: 1, shadowSize: 0, bloom: false, grass: 0.25 },
-  medium: { pixelRatio: 1.5, shadowSize: 1024, bloom: false, grass: 0.65 },
-  high: { pixelRatio: 2, shadowSize: 2048, bloom: true, grass: 1 },
+  low: { pixelRatio: 1, shadowSize: 0, bloom: false, detail: 0.25 },
+  medium: { pixelRatio: 1.5, shadowSize: 1024, bloom: false, detail: 0.65 },
+  high: { pixelRatio: 2, shadowSize: 2048, bloom: true, detail: 1 },
 };
 
 /** Half the width of the square around you that has sharp shadows, in metres. */
@@ -100,7 +101,7 @@ export class Stage {
     this.planet = next;
     this.scene.add(next.group);
     this.shadowScene.add(next.casters);
-    next.props.setDetail(QUALITY[this.quality].grass);
+    next.props.setDetail(QUALITY[this.quality].detail);
     this.connectShadows();
     return next;
   }
@@ -123,7 +124,7 @@ export class Stage {
       this.renderer.setRenderTarget(null);
     }
     this.connectShadows();
-    this.planet?.props.setDetail(q.grass);
+    this.planet?.props.setDetail(q.detail);
 
     this.composer?.dispose();
     this.composer = null;

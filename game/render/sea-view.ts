@@ -98,13 +98,13 @@ void main() {
   } else if (uKind < 1.5) {
     float slow = uTime * 0.05;
     float a = vnoise(vWorld * 0.35 + slow);
-    float crust = vnoise(vWorld * 0.9 + a * 3.0 - slow * 1.6);
+    float crust = vnoise(vWorld * 0.9 + a * 3.0 - slow * 1.6) * 0.68 + vnoise(vWorld * 2.9 - a * 2.0 + slow) * 0.32;
     float vein = smoothstep(0.62, 0.38, crust);
     float pulse = 0.85 + 0.15 * sin(uTime * 0.7 + a * 9.0);
     vec3 rock = vec3(0.045, 0.02, 0.022) * lightAt(vWorld, facet);
-    vec3 hot = mix(uSeaGlow, vec3(4.2, 2.3, 0.7), pow(vein, 3.0)) * pulse;
-    color = mix(rock + uSeaGlow * 0.12, hot, vein);
-    color = mix(color, vec3(4.0, 1.9, 0.5), smoothstep(0.5, 0.05, vDepth) * 0.7);
+    vec3 hot = mix(uSeaGlow * 0.55, vec3(1.9, 0.86, 0.14), pow(vein, 3.0)) * pulse;
+    color = mix(rock + uSeaGlow * 0.09, hot, vein);
+    color = mix(color, vec3(2.0, 1.0, 0.2), smoothstep(0.45, 0.05, vDepth) * 0.75);
   } else {
     float blob = vnoise(vWorld * 0.7 + vec3(0.0, uTime * 0.18, 0.0));
     vec3 n = normalize(mix(facet, ripple(up, vWorld, 0.7, 0.22, 1.1), 0.8));

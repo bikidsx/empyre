@@ -71,7 +71,7 @@ void main() {
   vec3 result = color * lightAt(vWorld, n);
   float dark = 1.0 - smoothstep(-0.05, 0.14, sunHeight(up));
   if (vGlow.x > 2.5) {
-    float beat = 0.5 + 0.5 * sin(uTime * 3.2 + vTint * 40.0);
+    float beat = 0.5 + 0.5 * sin(uTime * 5.6549 + vTint * 40.0);
     result += vColor * vGlow.y * beat * beat * (0.06 + 0.7 * dark);
   } else if (vGlow.x > 1.5) {
     result += vColor * vGlow.y * (0.55 + 0.6 * dark);

@@ -59,7 +59,7 @@ export class BotCrew {
   }
 }
 
-const REACTION_TICKS = 14;
+const REACTION_TICKS = 24;
 const SIGHT = 42;
 /** Fastest a bot can turn, in radians a second. */
 const TURN_SPEED = 4.2;
@@ -260,7 +260,7 @@ export class Brain {
 
     // Aim drifts slowly around the target, a little more at long range.
     this.wobble += TICK_DT;
-    const drift = 0.028 + gap * 0.0006;
+    const drift = 0.05 + gap * 0.0008;
     const aim = normalize(vec3(), sub(vec3(), target, eye));
     const side = normalize(vec3(), cross(vec3(), aim, me.up));
     addScaled(aim, aim, side, Math.sin(this.wobble * 2.3 + this.beat) * drift);
@@ -283,7 +283,7 @@ export class Brain {
     const onTarget = dot(this.look, aim) > Math.cos(0.05 + 0.5 / Math.max(gap, 4));
     const safe = gun.id !== "comet" || gap > 6;
     // Short bursts, so a fight has gaps to move in.
-    const burst = (room.tick + this.beat * 7) % 44 < 27;
+    const burst = (room.tick + this.beat * 7) % 48 < 22;
     const inRange = gap < WEAPONS[gun.id].farRange * 1.4 || gun.id === "comet";
     return ready && onTarget && safe && burst && inRange ? Button.Fire : 0;
   }

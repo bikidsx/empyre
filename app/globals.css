@@ -1,26 +1,166 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
+@theme {
+  /* Taken from the letters on First Light: painted cream, vermilion sides, warm bulbs. */
+  --color-paper: #f6ecd9;
+  --color-paper-deep: #eadcc2;
+  --color-ink: #17120f;
+  --color-ink-soft: #5d5147;
+  --color-flare: #d8431f;
+  --color-bulb: #ffcf87;
+  --color-safe: #a8e59a;
+  --color-danger: #ff9279;
+  --color-shield: #9fd8ff;
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
+  --font-sans: var(--font-archivo), ui-sans-serif, system-ui, sans-serif;
+  --ease-settle: cubic-bezier(0.2, 0, 0, 1);
+  --ease-glide: cubic-bezier(0.32, 0.72, 0, 1);
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+  --animate-rise: rise 0.42s var(--ease-glide) both;
+  --animate-fade: fade 0.24s ease-out both;
+  --animate-hit: hit 0.16s ease-out both;
+  --animate-hurt: hurt 0.55s ease-out both;
+
+  @keyframes rise {
+    from { opacity: 0; transform: translateY(18px); }
+  }
+  @keyframes fade {
+    from { opacity: 0; }
+  }
+  @keyframes hit {
+    from { opacity: 1; transform: scale(1.5); }
+    to { opacity: 0; transform: scale(1); }
+  }
+  @keyframes hurt {
+    from { opacity: 1; }
+    to { opacity: 0; }
   }
 }
 
+html {
+  background: var(--color-ink);
+  color: var(--color-paper);
+  -webkit-text-size-adjust: 100%;
+}
+
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  overflow: hidden;
+  overscroll-behavior: none;
+  position: fixed;
+  inset: 0;
+  font-family: var(--font-sans);
+  font-optical-sizing: auto;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button {
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 3px solid var(--color-flare);
+  outline-offset: 3px;
+}
+
+/* Headings that receive focus so a screen reader starts there. They aren't controls. */
+[tabindex="-1"]:focus-visible {
+  outline: none;
+}
+
+/* Wide, heavy poster lettering, like the sign on the planet. */
+@utility poster {
+  font-weight: 860;
+  font-stretch: 122%;
+  letter-spacing: -0.022em;
+  line-height: 0.94;
+  text-wrap: balance;
+}
+
+@utility numerals {
+  font-variant-numeric: tabular-nums;
+}
+
+/* A flat dark plate, so words stay readable over any sky. */
+@utility plate {
+  background: rgb(23 18 15 / 0.8);
+  color: var(--color-paper);
+}
+
+@utility no-touch {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* Names and speech bubbles, positioned by game/client/labels.ts. */
+.label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  max-width: 240px;
+  transform-origin: 50% 100%;
+  will-change: transform;
+  pointer-events: none;
+}
+
+.label[hidden],
+.label [hidden] {
+  display: none;
+}
+
+.label-name {
+  padding: 2px 7px 3px;
+  border-radius: 7px;
+  background: rgb(23 18 15 / 0.66);
+  color: var(--color-paper);
+  font-size: 13px;
+  font-weight: 620;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.label-bubble {
+  max-width: 220px;
+  padding: 7px 11px 8px;
+  border-radius: 14px 14px 14px 4px;
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-size: 15px;
+  font-weight: 520;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.label-bar {
+  width: 54px;
+  height: 5px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: rgb(23 18 15 / 0.7);
+}
+
+.label-bar > div {
+  height: 100%;
+  background: var(--color-danger);
+  transform-origin: 0 50%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

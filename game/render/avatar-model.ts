@@ -3,6 +3,7 @@ import { ANKLE, Bone, FOREARM, SHIN, THIGH, UPPER_ARM } from "./avatar-pose";
 import { addGun } from "./gun-models";
 import { Glow, ModelBuilder, type PartStyle } from "./model-builder";
 import { rgb } from "./palette";
+import * as choices from "./palette-choices";
 
 /** Which of the wearer's own colours a part takes. */
 export const Slot = { Own: 0, Skin: 1, Suit: 2, Hair: 3, Glow: 4 } as const;
@@ -10,10 +11,10 @@ export const Slot = { Own: 0, Skin: 1, Suit: 2, Hair: 3, Glow: 4 } as const;
 /** Hair styles are variants 1 to 7. Guns are 8 to 13. 0 is always visible. */
 export const GUN_VARIANT = 8;
 
-export const SKINS = ["#ffd9b8", "#f0b98d", "#d99763", "#b06f42", "#7d4a2c", "#4f2f20", "#8fc7a4", "#a9b6e8"].map((c) => rgb(c));
-export const SUITS = ["#e2512e", "#f0a92b", "#2f8f6b", "#2c6fb0", "#d95f86", "#ece4d4", "#4a4f57", "#7a4b34"].map((c) => rgb(c));
-export const HAIRS = ["#1d1715", "#4a2c1b", "#8a4b22", "#e0ae55", "#c5c2bd", "#d8432f", "#2f9d92", "#f07fa4"].map((c) => rgb(c));
-export const GLOWS = ["#ffd9a0", "#ff5a4a", "#ffb52e", "#5df08e", "#48e0e8", "#5aa2ff", "#ff6fae", "#ffffff"].map((c) => rgb(c));
+export const SKINS = choices.SKINS.map((c) => rgb(c.css));
+export const SUITS = choices.SUITS.map((c) => rgb(c.css));
+export const HAIRS = choices.HAIRS.map((c) => rgb(c.css));
+export const GLOWS = choices.GLOWS.map((c) => rgb(c.css));
 
 const DARK = rgb("#262a31");
 const BOOT = rgb("#33302f");
@@ -77,7 +78,7 @@ export function buildAvatar(detail = 1): BufferGeometry {
     const foot = { bone: right ? Bone.FootR : Bone.FootL };
     m.tube(0.1, 0.108, 0.13, 9, { color: BOOT, smooth: true, ...foot }, { at: [0, 0.035, -0.005] });
     m.ball(0.112, { color: BOOT, ...foot }, { at: [0, -0.022, 0.065], size: [0.95, 0.66, 1.45] }, 10);
-    m.box(0.19, 0.036, 0.31, { color: rgb("#8d8478"), ...foot }, { at: [0, -ANKLE + 0.018, 0.055] });
+    m.box(0.165, 0.034, 0.265, { color: rgb("#5b534c"), ...foot }, { at: [0, -ANKLE + 0.017, 0.055] });
   }
 
   for (let gun = 0; gun < 6; gun++) addGun(m, gun, { bone: Bone.Gun, variant: GUN_VARIANT + gun }, 1.12);

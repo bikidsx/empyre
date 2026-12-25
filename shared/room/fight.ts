@@ -260,7 +260,8 @@ export class Fight {
     r.vitals = createVitals();
     r.dead = false;
     r.depth = 0;
-    r.protectedUntil = room.tick + Math.round(PROTECTED_SECONDS * TICK_RATE);
+    // Nobody needs protecting where nothing can hurt them.
+    r.protectedUntil = room.spec.recipe.law === "haven" ? 0 : room.tick + Math.round(PROTECTED_SECONDS * TICK_RATE);
   }
 
   /** Far from enemies in a Warzone, and out of everyone's way elsewhere. */

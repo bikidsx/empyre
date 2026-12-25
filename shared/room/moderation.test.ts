@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { checkChat, checkName, RateLimit, RepeatGuard, tidyText } from "./moderation";
+import { checkChat, cleanName, RateLimit, RepeatGuard } from "./moderation";
+import { tidyText } from "./names";
 
 const said = (text: string) => {
   const result = checkChat(text);
@@ -44,16 +45,16 @@ describe("chat", () => {
 
 describe("names", () => {
   test("real names pass", () => {
-    for (const name of ["Ada", "José", "Bob_99", "O'Neil", "王伟", "Ann-Marie"]) expect(checkName(name)).toBe(name);
+    for (const name of ["Ada", "José", "Bob_99", "O'Neil", "王伟", "Ann-Marie"]) expect(cleanName(name)).toBe(name);
   });
 
   test("markup is stripped and length is limited", () => {
-    expect(checkName("<b>Ada</b>")).toBe("bAdab");
-    expect(checkName("x".repeat(50))).toHaveLength(16);
+    expect(cleanName("<b>Ada</b>")).toBe("bAdab");
+    expect(cleanName("x".repeat(50))).toHaveLength(16);
   });
 
   test("empty, rude and staff-like names are refused", () => {
-    for (const name of ["", " ", "!", "a", "shithead", "Admin", "moderator 1", "Empyre", "bot"]) expect(checkName(name)).toBeNull();
+    for (const name of ["", " ", "!", "a", "shithead", "Admin", "moderator 1", "Empyre", "bot"]) expect(cleanName(name)).toBeNull();
   });
 });
 

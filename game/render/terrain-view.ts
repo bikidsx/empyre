@@ -69,8 +69,9 @@ void main() {
   if (uSeaRadius > 0.0) color *= 1.0 - 0.35 * shore;
 
   vec3 light = lightAt(vWorld, n);
-  float near = 1.0 - smoothstep(-0.2, 1.5, length(vWorld) - uSeaRadius);
-  vec3 result = color * light + (color + 0.02) * uSeaGlow * near * near * 0.7;
+  float near = 1.0 - smoothstep(-0.2, 1.1, length(vWorld) - uSeaRadius);
+  near *= near;
+  vec3 result = color * light + (color + 0.02) * uSeaGlow * near * near * 0.8;
   gl_FragColor = vec4(applyFog(result, vWorld), 1.0);
   ${FINISH}
 }`;

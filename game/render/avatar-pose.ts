@@ -296,9 +296,12 @@ function act(t: Targets, input: PoseInput): void {
   }
 }
 
+/** Radians a second. One bounce for each beat of the dance floor's music (108 a minute). */
+export const DANCE_BEAT = Math.PI * 1.8;
+
 /** A loose eight-count: bounce, arm pumps, then a shoulder roll. */
 function dance(t: Targets, time: number): void {
-  const beat = time * 3.55;
+  const beat = time * DANCE_BEAT;
   const part = Math.floor(beat / (Math.PI * 4)) % 3;
   const bounce = Math.abs(Math.sin(beat));
   const side = Math.sin(beat * 0.5);
