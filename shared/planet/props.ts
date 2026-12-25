@@ -54,7 +54,7 @@ export const PROP_SOLIDS: Record<PropKind, readonly Solid[]> = {
     box(-1.4, -1.4, 1.6, 1.6, 3, 3.3),
   ],
   tower: [box(0, 0, 2.4, 2.4, -1, 8), box(0, 0, 3, 3, 8, 8.4)],
-  lighthouse: [post(2, 12), { shape: "cylinder", radius: 3, bottom: 12, top: 12.4 }, { shape: "cylinder", radius: 1.1, bottom: 12.4, top: 15 }],
+  lighthouse: [post(2, 12), { shape: "cylinder", radius: 2.35, bottom: 11.9, top: 12.4 }, { shape: "cylinder", radius: 1.1, bottom: 12.4, top: 15 }],
   "arena-core": [post(4.2, 1.2), { shape: "cylinder", radius: 0.9, bottom: 1.2, top: 5.4 }],
   "letter-E": letter("E"),
   "letter-M": letter("M"),
