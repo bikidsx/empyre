@@ -1,7 +1,8 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui";
 import { useStore } from "@/components/use-store";
 import type { Game, GameSettings } from "@/game/client/game";
+import type { ErrorCode } from "@/shared/net/messages";
 
 export function Scores({ game }: { game: Game }) {
   const show = useStore(game.hud, (s) => s.showScores);
@@ -36,6 +37,49 @@ export function Scores({ game }: { game: Game }) {
   );
 }
 
+const HINT_KEY = "empyre-hint";
+const HINT_MS = 14_000;
+
+/** How to move, shown the first time someone lands. The mouse line stays until the mouse is captured. */
+export function Hint({ game }: { game: Game }) {
+  const touch = useStore(game.hud, (s) => s.touch);
+  const mouse = useStore(game.hud, (s) => s.mouse);
+  const busy = useStore(game.hud, (s) => s.typing || s.menuOpen || s.actionsOpen || s.dead || s.showScores || s.person !== null || s.ask !== null);
+  const [first, setFirst] = useState(() => {
+    try {
+      return localStorage.getItem(HINT_KEY) === null;
+    } catch {
+      return true;
+    }
+  });
+  useEffect(() => {
+    if (!first) return;
+    const timer = setTimeout(() => {
+      setFirst(false);
+      try {
+        localStorage.setItem(HINT_KEY, "1");
+      } catch {
+        // Storage is off, so they'll see it again next time. That's fine.
+      }
+    }, HINT_MS);
+    return () => clearTimeout(timer);
+  }, [first]);
+
+  const free = !touch && mouse === "free";
+  if (busy || (!first && !free)) return null;
+  const lines = touch
+    ? ["Left thumb moves, right thumb looks.", "Hold jump to fly.", "Tap people to meet them."]
+    : [
+        ...(free ? ["Click to look around with the mouse."] : mouse === "refused" ? ["Drag to look around. F fires."] : []),
+        ...(first ? ["W A S D to move. Space to jump, hold it to fly.", "E to meet someone. Esc for every control."] : []),
+      ];
+  return (
+    <div className="plate absolute top-[18%] left-1/2 w-max max-w-[calc(100%-2rem)] -translate-x-1/2 animate-fade rounded-2xl px-5 py-3 text-center text-[1.0625rem] leading-relaxed font-semibold" role="status">
+      {lines.map((line) => <p key={line}>{line}</p>)}
+    </div>
+  );
+}
+
 export function Respawn({ game }: { game: Game }) {
   const dead = useStore(game.hud, (s) => s.dead);
   const seconds = useStore(game.hud, (s) => s.respawnIn);
@@ -50,6 +94,11 @@ export function Respawn({ game }: { game: Game }) {
   );
 }
 
+const ENDINGS: Record<ErrorCode | "lost", string> = {
+  lost: "Lost contact", idle: "You drifted off", busy: "Playing somewhere else", version: "Empyre has changed",
+  name: "Pick another name", planet: "No planet there", adult: "Adults only",
+};
+
 /** Before you've landed: connecting, waiting in orbit, or something went wrong. */
 export function Arrival({ game, onRetry, onPractise, onLeave }: { game: Game; onRetry: () => void; onPractise: () => void; onLeave: () => void }) {
   const status = useStore(game.hud, (s) => s.status);
@@ -63,14 +112,16 @@ export function Arrival({ game, onRetry, onPractise, onLeave }: { game: Game; on
       title: status.is === "orbit" ? `${ordinal(status.place)} in line` : "",
       body: `${planet.name} is full. We’ll land you as soon as someone leaves.`,
     },
-    ended: { title: "Lost contact", body: status.is === "ended" ? status.text : "" },
+    ended: { title: status.is === "ended" ? ENDINGS[status.code] : "", body: status.is === "ended" ? status.text : "" },
   }[status.is];
   return (
     <div className="pointer-events-auto absolute inset-0 flex flex-col justify-end p-6 pb-[max(2rem,env(safe-area-inset-bottom))] sm:justify-center sm:p-14">
-      <h1 className="poster animate-rise text-[clamp(2.75rem,12vw,7rem)] sm:max-w-[10ch]">{text.title}</h1>
+      <h1 className="poster animate-rise text-[clamp(2.75rem,12vw,7rem)] sm:max-w-[6ch]">{text.title}</h1>
       <p role="status" className="mt-3 max-w-sm text-lg text-paper/80">{text.body}</p>
       <div className="mt-6 flex flex-wrap gap-3">
-        {status.is === "ended" && <Button tone="paper" onClick={onRetry}>Try again</Button>}
+        {status.is === "ended" && (status.code === "version"
+          ? <Button tone="paper" onClick={() => location.reload()}>Reload</Button>
+          : <Button tone="paper" onClick={onRetry}>{status.code === "idle" ? "Land again" : "Try again"}</Button>)}
         {(status.is === "ended" || status.is === "orbit") && <Button tone="quiet-dark" onClick={onPractise}>Practise with bots</Button>}
         {status.is !== "connecting" && <Button tone="quiet-dark" onClick={onLeave}>Other planets</Button>}
       </div>
@@ -84,6 +135,7 @@ function ordinal(n: number): string {
   return `${n}${suffix}`;
 }
 
+/** Every control, for the menu. */
 const KEYS: [keys: string, does: string][] = [
   ["W A S D", "Move"], ["Shift", "Sprint"], ["Space", "Jump, hold to fly"], ["Click", "Fire"], ["Right-click", "Zoom"],
   ["R", "Reload"], ["Q", "Swap guns"], ["E", "Meet the person you’re looking at"], ["G", "Actions"], ["V", "Wave"], ["Enter", "Chat"], ["Tab", "Scores"],

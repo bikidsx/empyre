@@ -153,6 +153,52 @@ describe("arriving", () => {
   });
 });
 
+describe("people who wander off", () => {
+  test("give up their place after three minutes if someone is waiting", () => {
+    const t = new TestRoom({ ...haven, capacity: 2 });
+    const [idle, busy] = [t.join("Idle"), t.join("Busy")];
+    const next = t.join("Next");
+    const seconds = (n: number, act: () => void) => {
+      for (let i = 0; i < n; i++) {
+        t.time += 960;
+        act();
+        t.run(1);
+        if (i % 2 === 0) t.run(40 - (t.room.tick % 40));
+      }
+    };
+    seconds(60, () => t.input(busy, { moveAmount: 1 }));
+    expect(idle.closed).toBeNull();
+    seconds(90, () => t.input(busy, { moveAmount: 1 }));
+    expect(idle.last("error")?.code).toBe("idle");
+    expect(busy.closed).toBeNull();
+    expect(next.last("welcome")).toBeDefined();
+  });
+
+  test("can rest much longer when nobody needs the place", () => {
+    const t = new TestRoom(haven);
+    const idle = t.join("Idle");
+    t.run(1);
+    t.time += 10 * 60_000;
+    t.run(41);
+    expect(idle.closed).toBeNull();
+    t.time += 6 * 60_000;
+    t.run(41);
+    expect(idle.closed).toBe("idle");
+  });
+
+  test("looking around or chatting counts as being there", () => {
+    const t = new TestRoom(haven);
+    const { link, r } = t.land("Ada");
+    t.time += 14 * 60_000;
+    t.say(link, { t: "chat", text: "still here" });
+    t.run(41);
+    t.time += 14 * 60_000;
+    t.input(link, { aim: vec3(0, 1, 0) });
+    t.run(41);
+    expect(t.room.residents.get(r.id)).toBe(r);
+  });
+});
+
 describe("the server is in charge", () => {
   test("normal inputs move you at normal speed", () => {
     const t = new TestRoom(haven);

@@ -30,6 +30,12 @@ export const orbitSpeed = (env: Environment): number => Math.sqrt(Math.max(env.g
 
 const dropsShort = (env: Environment): boolean => Number.isFinite(env.safeLandingSpeed);
 
+/**
+ * How far below level you can aim and still get an orbit. Aiming at the horizon
+ * already means aiming down, and further down the smaller the planet is.
+ */
+const steepestOrbit = (env: Environment): number => -(Math.sin(Math.acos(env.radius / (env.radius + 1.5))) + 0.09);
+
 export function launchComet(id: number, owner: number, from: Vec3, aim: Vec3, env: Environment): Comet {
   const climb = dot(aim, normalize(vec3(), from));
   const speed = orbitSpeed(env) * (dropsShort(env) ? 0.6 : 1);
@@ -37,7 +43,7 @@ export function launchComet(id: number, owner: number, from: Vec3, aim: Vec3, en
     id, owner, age: 0,
     position: { ...from },
     velocity: scale(vec3(), aim, speed),
-    orbiting: !dropsShort(env) && climb > -0.16 && climb < 0.3,
+    orbiting: !dropsShort(env) && climb > steepestOrbit(env) && climb < 0.3,
   };
 }
 

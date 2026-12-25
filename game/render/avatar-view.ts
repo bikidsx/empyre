@@ -8,7 +8,7 @@ import type { Look } from "../../shared/sim/look";
 import { buildAvatar, GLOWS, GUN_VARIANT, HAIRS, SKINS, SUITS } from "./avatar-model";
 import { Bone, BONES, Poser, type PoseInput } from "./avatar-pose";
 import type { EnvironmentUniforms } from "./environment-uniforms";
-import { FINISH, LIGHTING, UNIFORMS } from "./glsl";
+import { FADE_NEAR, FINISH, LIGHTING, UNIFORMS } from "./glsl";
 import { CASTER_FRAGMENT, worldMaterial } from "./materials";
 
 import { frameMatrix } from "./prop-view";
@@ -67,12 +67,14 @@ void main() {
 const FRAGMENT = /* glsl */ `
 ${UNIFORMS}
 ${LIGHTING}
+${FADE_NEAR}
 varying vec3 vColor;
 varying vec3 vWorld;
 varying vec3 vN;
 varying vec2 vGlow;
 varying vec2 vState; // x: hurt flash, y: spawn protection
 void main() {
+  fadeNear(vWorld);
   vec3 n = normalize(vN);
   vec3 up = normalize(vWorld);
   vec3 view = normalize(cameraPosition - vWorld);

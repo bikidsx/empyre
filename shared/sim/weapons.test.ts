@@ -247,6 +247,21 @@ describe("the Comet", () => {
     expect(returned).toBeLessThan(17);
   });
 
+  test("aimed at the horizon, it orbits on every size of planet", () => {
+    for (const size of ["moonlet", "planet", "giant"] as const) {
+      const place = testWorld({ size }, "warzone", 21, false);
+      place.colliders.length = 0;
+      const from = scale(vec3(), TOWN, place.terrain.radiusAt(TOWN) + 1.5);
+      const dip = Math.acos(place.env.radius / (place.env.radius + 1.5));
+      const aim = normalize(vec3(), addScaled(vec3(), vec3(1, 0, 0), TOWN, -Math.tan(dip)));
+      const comet = launchComet(1, 1, from, aim, place.env);
+      expect(comet.orbiting).toBe(true);
+      const lap = (2 * Math.PI * place.env.radius) / orbitSpeed(place.env);
+      while (!stepComet(comet, place, clock, TICK_DT));
+      expect(comet.age).toBeGreaterThan(lap * 0.9);
+    }
+  });
+
   test("it always ends, even if it never hits anything", () => {
     const comet = launchComet(1, 1, muzzle, normalize(vec3(), addScaled(vec3(), vec3(1, 0, 0), TOWN, 0.6)), world.env);
     let ticks = 0;

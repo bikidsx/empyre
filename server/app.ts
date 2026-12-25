@@ -3,6 +3,7 @@ import { appendFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { Server, ServerWebSocket } from "bun";
 import { MAX_MESSAGE_LENGTH, parseClientMessage } from "../shared/net/messages";
+import { RateLimit } from "../shared/room/moderation";
 import type { Link } from "../shared/room/resident";
 import type { PlanetRoom } from "../shared/room/room";
 import type { Report } from "../shared/room/social";
@@ -32,6 +33,8 @@ export interface GameServer {
 export function startServer(config: Config): GameServer {
   const galaxy = new Galaxy({ maxPlanets: config.maxPlanets, onReport: (report) => void saveReport(config.reportFile, report) });
   const perAddress = new Map<string, number>();
+  const joins = new Map<string, RateLimit>();
+  const forgetJoins = setInterval(() => joins.clear(), 10 * 60_000);
   mkdirSync(dirname(config.reportFile), { recursive: true });
 
   const server = Bun.serve<Visitor>({
@@ -49,6 +52,9 @@ export function startServer(config: Config): GameServer {
         if ((perAddress.get(address) ?? 0) >= config.maxPerAddress) {
           return new Response("Too many connections from this address.", { status: 429 });
         }
+        const recent = joins.get(address) ?? new RateLimit(config.joinsPerMinute, 60_000);
+        joins.set(address, recent);
+        if (!recent.allow(Date.now())) return new Response("Too many new connections. Wait a minute.", { status: 429 });
         const data: Visitor = { address, room: null, link: NO_LINK, budget: BURST, budgetAt: performance.now() };
         return bun.upgrade(request, { data }) ? undefined : new Response("Expected a WebSocket.", { status: 426 });
       }
@@ -113,6 +119,7 @@ export function startServer(config: Config): GameServer {
   return {
     server, galaxy,
     async stop() {
+      clearInterval(forgetJoins);
       galaxy.stop();
       await server.stop(true);
     },

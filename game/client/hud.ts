@@ -90,6 +90,8 @@ export interface Hud {
   actionsOpen: boolean;
   menuOpen: boolean;
   touch: boolean;
+  /** Whether moving the mouse turns the view. Some embedded pages never allow it. */
+  mouse: "captured" | "free" | "refused";
   stick: { x: number; y: number; dx: number; dy: number } | null;
   /** Goes up by one for each hit, so the marker replays. */
   hits: number;
@@ -111,6 +113,6 @@ export const createHud = (): Store<Hud> => createStore<Hud>({
   health: 100, shield: 50, dead: false, respawnIn: 0, killedBy: null, gun: null, fuel: 1,
   safety: "haven", lightIn: null, lightTo: "dark", hour: 12, bloodMoon: false,
   people: 0, bots: 0, round: { phase: "open" }, roundLeft: 0, scores: [], showScores: false,
-  chat: [], feed: [], ask: null, person: null, typing: false, actionsOpen: false, menuOpen: false, touch: false, stick: null,
+  chat: [], feed: [], ask: null, person: null, typing: false, actionsOpen: false, menuOpen: false, touch: false, mouse: "free", stick: null,
   hits: 0, lastHit: "body", hurts: 0, hurtAngle: null, spread: 0, zoomed: false, onTarget: false, ping: 0, fps: 60,
 });

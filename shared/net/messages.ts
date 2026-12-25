@@ -43,7 +43,7 @@ export type RoundState =
   | { phase: "playing"; endsAt: number; target: number }
   | { phase: "break"; endsAt: number; winner: number | null };
 
-export type ErrorCode = "version" | "planet" | "adult" | "name" | "kicked" | "busy";
+export type ErrorCode = "version" | "planet" | "adult" | "name" | "busy" | "idle";
 
 export type ServerMessage =
   | {

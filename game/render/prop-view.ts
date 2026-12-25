@@ -11,7 +11,7 @@ import type { PropKind } from "../../shared/planet/props";
 import { randomDirection } from "../../shared/planet/terrain";
 import type { World } from "../../shared/planet/world";
 import type { EnvironmentUniforms } from "./environment-uniforms";
-import { FINISH, LIGHTING, UNIFORMS } from "./glsl";
+import { FADE_NEAR, FINISH, LIGHTING, UNIFORMS } from "./glsl";
 import { CASTER_FRAGMENT, worldMaterial } from "./materials";
 import { ModelBuilder } from "./model-builder";
 import { rgb } from "./palette";
@@ -57,12 +57,14 @@ void main() {
 const FRAGMENT = /* glsl */ `
 ${UNIFORMS}
 ${LIGHTING}
+${FADE_NEAR}
 varying vec3 vColor;
 varying vec3 vWorld;
 varying vec3 vN;
 varying vec2 vGlow;
 varying float vTint;
 void main() {
+  fadeNear(vWorld);
   vec3 n = normalize(vN);
   vec3 up = normalize(vWorld);
   vec3 color = vColor;

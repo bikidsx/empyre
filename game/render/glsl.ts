@@ -144,6 +144,19 @@ vec3 applyFog(vec3 color, vec3 world) {
 }
 `;
 
+/** Things right in front of the camera fade out in a fine checker, so they never block the view. */
+export const FADE_NEAR = /* glsl */ `
+void fadeNear(vec3 world) {
+  float d = distance(world, cameraPosition);
+  if (d > 2.4) return;
+  vec2 cell = mod(gl_FragCoord.xy, 4.0);
+  vec2 half_ = floor(cell / 2.0);
+  vec2 fine = mod(floor(cell), 2.0);
+  float order = (mod(fine.x * 2.0 + fine.y * 3.0, 4.0) * 4.0 + mod(half_.x * 2.0 + half_.y * 3.0, 4.0) + 0.5) / 16.0;
+  if (order > smoothstep(0.75, 2.4, d)) discard;
+}
+`;
+
 /** Ends every world shader: tone mapping and output colour, when drawing straight to the screen. */
 export const FINISH = /* glsl */ `
 #include <tonemapping_fragment>

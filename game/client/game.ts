@@ -863,7 +863,11 @@ export class Game {
         session.people.delete(message.id);
         if (hud.get().person?.id === message.id) hud.set({ person: null });
         if (hud.get().ask?.from === message.id) hud.set({ ask: null });
+        // Their number may go to someone new, so forget everything about them.
         this.labels.remove(message.id);
+        this.rigs.delete(message.id);
+        this.avatars.forget(message.id);
+        this.blocked.delete(message.id);
         break;
       }
       case "welcome":
@@ -934,7 +938,7 @@ export class Game {
     this.sinceHud += dt;
     const { controls, hud } = this;
     // The thumbstick follows the thumb, so it can't wait.
-    hud.set({ stick: controls.stick, touch: controls.touch, onTarget: this.onTargetFor > 0 });
+    hud.set({ stick: controls.stick, touch: controls.touch, mouse: controls.mouse, onTarget: this.onTargetFor > 0 });
     if (this.sinceHud < HUD_EVERY) return;
     this.sinceHud = 0;
 

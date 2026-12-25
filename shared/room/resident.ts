@@ -73,6 +73,8 @@ export class Resident {
   readonly reportLimit = new RateLimit(5, 600_000);
   readonly repeats = new RepeatGuard();
   mutedUntil = 0;
+  /** Last time they moved, looked round, pressed something or spoke. */
+  activeAt = 0;
 
   /** When the connection dropped, so a quick reconnect gets the same place back. */
   goneSince = 0;

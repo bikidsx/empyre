@@ -45,6 +45,9 @@ const STARVED_AFTER = 6;
 const RECONNECT_MS = 12_000;
 /** Skip a snapshot rather than queue it on a connection this far behind. */
 const MAX_BACKLOG = 48_000;
+/** Someone who has wandered off gives up their place: soon if others are waiting, eventually if not. */
+export const IDLE_WHEN_FULL_MS = 3 * 60_000;
+export const IDLE_MS = 15 * 60_000;
 const ORBIT_SNAPSHOT_TICKS = 8;
 /** Tokens prove who you are after a dropped connection, so they must be hard to guess. */
 const MIN_TOKEN_LENGTH = 16;
@@ -117,6 +120,7 @@ export class PlanetRoom {
     } else if (message.t === "join") {
       if (!resident && !this.waiting.some((w) => w.link === link)) this.join(link, message);
     } else if (resident) {
+      resident.activeAt = this.now();
       this.social.handle(resident, message);
     }
   }
@@ -149,6 +153,7 @@ export class PlanetRoom {
     }
     resident.link = link;
     resident.goneSince = 0;
+    resident.activeAt = this.now();
     resident.queue.length = 0;
     resident.lastSeq = 0;
     this.byLink.set(link, resident);
@@ -162,6 +167,7 @@ export class PlanetRoom {
       const { link, join, name } = this.waiting.shift()!;
       const resident = this.add(this.uniqueName(name), join.look, join.token);
       resident.link = link;
+      resident.activeAt = this.now();
       this.byLink.set(link, resident);
       this.welcome(resident);
       this.bots.balance();
@@ -277,6 +283,7 @@ export class PlanetRoom {
   }
 
   private apply(r: Resident, input: NetInput, viewTick: number): void {
+    if (input.moveAmount > 0 || input.buttons || distanceSq(input.aim, r.aim) > 1e-6) r.activeAt = this.now();
     copy(r.aim, input.aim);
     r.buttons = input.buttons;
     this.social.interrupt(r, input);
@@ -302,6 +309,11 @@ export class PlanetRoom {
   private tidy(now: number): void {
     for (const r of [...this.residents.values()]) {
       if (r.goneSince && now - r.goneSince > RECONNECT_MS) this.remove(r);
+      else if (r.link && now - r.activeAt > (this.waiting.length > 0 ? IDLE_WHEN_FULL_MS : IDLE_MS)) {
+        send(r.link, { t: "error", code: "idle", text: "You were away for a while, so your place went to someone else." });
+        r.link.close(4002, "idle");
+        this.remove(r);
+      }
     }
     this.admit();
     this.bots.balance();

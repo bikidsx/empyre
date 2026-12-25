@@ -2,6 +2,7 @@ import {
   AdditiveBlending, BufferAttribute, BufferGeometry, DoubleSide, DynamicDrawUsage, Group, IcosahedronGeometry, InstancedBufferAttribute,
   InstancedBufferGeometry, InstancedMesh, Matrix4, Mesh, PlaneGeometry, RingGeometry, ShaderMaterial, Vector3, type PerspectiveCamera,
 } from "three";
+import { hash01 } from "../../shared/math/rng";
 import { tangentFrame, tangents } from "../../shared/math/sphere";
 import { addScaled, cross, distance, length, normalize, scale, sub, vec3, type Vec3 } from "../../shared/math/vec3";
 import { sunHeight, temperature, weatherStrength, type Clock } from "../../shared/planet/clock";
@@ -58,6 +59,8 @@ const BLAST_VERTEX = /* glsl */ `
 uniform float uTime;
 attribute vec4 aBlast; // position, birth
 attribute vec2 aKind;  // size, life
+attribute float aFacet;
+varying float vFacet;
 varying vec3 vN;
 varying vec3 vWorld;
 varying float vT;
@@ -67,6 +70,7 @@ void main() {
   float grow = 1.0 - pow(1.0 - t, 3.0);
   vec3 p = aBlast.xyz + position * aKind.x * (0.25 + 0.75 * grow);
   vN = normalize(position);
+  vFacet = aFacet;
   vWorld = p;
   vT = t;
   gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
@@ -76,13 +80,12 @@ const BLAST_FRAGMENT = /* glsl */ `
 varying vec3 vN;
 varying vec3 vWorld;
 varying float vT;
-float hash(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+varying float vFacet;
 void main() {
   vec3 view = normalize(cameraPosition - vWorld);
   float facing = abs(dot(normalize(vN), view));
   // Facets burn away one by one instead of fading evenly.
-  float cell = hash(floor(normalize(cross(dFdx(vWorld), dFdy(vWorld))) * 9.0 + 20.0));
-  if (cell < vT * 1.7 - 0.62) discard;
+  if (vFacet < vT * 1.7 - 0.62) discard;
   vec3 hot = mix(vec3(1.9, 1.35, 0.5), vec3(1.35, 0.34, 0.03), smoothstep(0.0, 0.42, vT + (1.0 - facing) * 0.3));
   if (!gl_FrontFacing) hot *= 1.25;
   hot = mix(hot, vec3(0.13, 0.09, 0.08), smoothstep(0.5, 0.95, vT));
@@ -215,6 +218,8 @@ export class Effects {
     this.add(new Mesh(this.tracers, material(TRACER_VERTEX, TRACER_FRAGMENT, { transparent: true, depthWrite: false, blending: AdditiveBlending, side: DoubleSide })), 7);
 
     this.blasts = instanced(new IcosahedronGeometry(1, 2), MAX_BLASTS, { aBlast: 4, aKind: 2 });
+    const corners = this.blasts.getAttribute("position").count;
+    this.blasts.setAttribute("aFacet", new BufferAttribute(Float32Array.from({ length: corners }, (_, i) => hash01(Math.floor(i / 3), 6)), 1));
     fill(this.blasts, "aBlast", 3, -1e6);
     fill(this.blasts, "aKind", 1, 1);
     this.add(new Mesh(this.blasts, material(BLAST_VERTEX, BLAST_FRAGMENT, { side: DoubleSide })), 5);

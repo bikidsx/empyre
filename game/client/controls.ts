@@ -60,6 +60,8 @@ export class Controls {
   private turnX = 0;
   private turnY = 0;
   private stickPointer = -1;
+  /** The browser wouldn't hand over the mouse, so dragging turns the view instead. */
+  private refused = false;
   private readonly lookPointers = new Map<number, { x: number; y: number }>();
   private readonly downs = new Map<number, { x: number; y: number; at: number }>();
   private readonly undo: (() => void)[] = [];
@@ -71,6 +73,7 @@ export class Controls {
     this.listen(document, "pointerlockchange", () => {
       if (!this.locked && !this.touch && this.enabled) this.onPress("menu");
     });
+    this.listen(document, "pointerlockerror", () => void (this.refused = true));
     this.listen(surface, "pointerdown", (event) => this.pointerDown(event as PointerEvent));
     this.listen(window, "pointermove", (event) => this.pointerMove(event as PointerEvent));
     this.listen(window, "pointerup", (event) => this.pointerUp(event as PointerEvent));
@@ -81,6 +84,10 @@ export class Controls {
   private listen(target: EventTarget, type: string, run: (event: Event) => void): void {
     target.addEventListener(type, run, { passive: false });
     this.undo.push(() => target.removeEventListener(type, run));
+  }
+
+  get mouse(): "captured" | "free" | "refused" {
+    return this.locked ? "captured" : this.refused ? "refused" : "free";
   }
 
   private get locked(): boolean {
@@ -144,8 +151,9 @@ export class Controls {
     this.touch = false;
     if (!this.locked) {
       // Some embedded pages don't allow capturing the mouse. Dragging still works there.
-      const request = this.surface.requestPointerLock?.() as Promise<void> | undefined;
-      request?.catch?.(() => {});
+      const refuse = () => void (this.refused = true);
+      if (!this.surface.requestPointerLock) refuse();
+      else (this.surface.requestPointerLock() as Promise<void> | undefined)?.catch?.(refuse);
       this.startLook(event);
       return;
     }

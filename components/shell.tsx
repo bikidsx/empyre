@@ -104,7 +104,9 @@ export function Shell({ start }: { start: string | null }) {
   const land = (practise: boolean) => {
     if (!game || !saved) return;
     game.wakeSound();
-    history.pushState(null, "", `/p/${spec.id}`);
+    const path = `/p/${spec.id}`;
+    if (location.pathname === path && screen === "play") history.replaceState(null, "", path);
+    else history.pushState(null, "", path);
     game.land(spec, { name: saved.name.trim(), look: saved.look, token: saved.token }, practise ? null : serverUrl());
   };
   const leave = () => {

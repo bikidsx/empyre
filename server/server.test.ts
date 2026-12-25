@@ -172,6 +172,13 @@ describe("web pages", () => {
   });
 });
 
+test("one address can't keep opening new planets to wear the server out", async () => {
+  const small = startServer({ ...readConfig({ JOINS_PER_MINUTE: "3" }), port: 0, hostname: "127.0.0.1", reportFile });
+  const ask = () => fetch(`http://127.0.0.1:${small.server.port}/play`).then((r) => r.status);
+  expect([await ask(), await ask(), await ask(), await ask()]).toEqual([426, 426, 426, 429]);
+  await small.stop();
+});
+
 describe("planets waking and sleeping", () => {
   test("an empty planet sleeps after 30 seconds and can be woken", () => {
     let time = 0;

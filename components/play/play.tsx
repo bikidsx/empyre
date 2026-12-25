@@ -2,7 +2,7 @@ import { useStore } from "@/components/use-store";
 import type { Game, GameSettings } from "@/game/client/game";
 import { Chat } from "./chat";
 import { Ammo, Crosshair, HitMarker, HurtEdge, Vitals } from "./combat";
-import { Arrival, Menu, Respawn, Scores } from "./overlays";
+import { Arrival, Hint, Menu, Respawn, Scores } from "./overlays";
 import { ActionsPanel, Ask, PersonPanel } from "./people";
 import { Corner, Feed, Status } from "./status";
 import { Touch } from "./touch";
@@ -43,6 +43,7 @@ export function Play({ game, settings, onSettings, onRetry, onPractise, onLeave 
             <Ammo game={game} />
           </div>
           <Touch game={game} />
+          <Hint game={game} />
           <Respawn game={game} />
           <Scores game={game} />
           <Ask game={game} />
