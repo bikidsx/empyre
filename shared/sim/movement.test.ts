@@ -9,7 +9,7 @@ import { randomRecipe } from "../planet/recipe";
 import { randomDirection } from "../planet/terrain";
 import { World } from "../planet/world";
 import { Button, SPRINT_SPEED, TICK_DT, WALK_SPEED } from "./constants";
-import { copyBody, createBody, createStepResult, FUEL_SECONDS, JUMP_SPEED, knock, startHop, stepBody } from "./movement";
+import { copyBody, createBody, createStepResult, FUEL_SECONDS, JUMP_SPEED, knock, hopPhase, startHop, stepBody } from "./movement";
 import { clockAt, standAt, testWorld, walk } from "./testing";
 
 const plain = testWorld({}, "haven", 21, false);
@@ -295,7 +295,38 @@ describe("solid things", () => {
   });
 });
 
-describe("flying to someone", () => {
+describe("teleporting to someone", () => {
+  test("you stand still while you come apart and while you come together", () => {
+    const body = standAt(plain, vec3(0, 1, 0), vec3(1, 0, 0));
+    const from = { ...body.position };
+    startHop(body, normalize(vec3(), vec3(1, 0.2, 0)), plain.env.radius);
+    const phases: number[] = [];
+    const moved: number[] = [];
+    let last = { ...from };
+    walk(plain, body, noon, 4, { amount: 0, each: (b, r) => {
+      if (r.finishedHop) return false;
+      phases.push(hopPhase(b));
+      moved.push(distance(b.position, last));
+      last = { ...b.position };
+      return true;
+    } });
+    // It only ever goes forward, through light in the middle.
+    for (let i = 1; i < phases.length; i++) expect(phases[i]).toBeGreaterThanOrEqual(phases[i - 1]);
+    expect(phases[0]).toBeLessThan(0.05);
+    expect(phases.at(-1)).toBeGreaterThan(0.95);
+    // Nobody is seen sliding: all the movement happens while they're gone.
+    phases.forEach((phase, i) => {
+      if (phase < 0.49 || phase > 0.51) expect(moved[i]).toBeLessThan(0.02);
+    });
+    expect(moved.reduce((a, b) => a + b, 0)).toBeGreaterThan(50);
+  });
+
+  test("is quick: the far side of the planet is under three seconds away", () => {
+    const body = standAt(plain, vec3(0, 1, 0), vec3(1, 0, 0));
+    startHop(body, vec3(0, -1, 0), plain.env.radius);
+    expect(body.hopDuration).toBeLessThan(3);
+  });
+
   test("lands beside the target from anywhere on the planet", () => {
     const rng = new Rng(6);
     for (let i = 0; i < 20; i++) {

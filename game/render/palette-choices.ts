@@ -10,7 +10,7 @@ export const SKINS = list(
   ["Porcelain", "#ffd9b8"], ["Sand", "#f0b98d"], ["Honey", "#d99763"], ["Chestnut", "#b06f42"],
   ["Umber", "#7d4a2c"], ["Espresso", "#4f2f20"], ["Mint", "#8fc7a4"], ["Periwinkle", "#a9b6e8"],
 );
-export const SUITS = list(
+export const CLOTHES = list(
   ["Vermilion", "#e2512e"], ["Marigold", "#f0a92b"], ["Pine", "#2f8f6b"], ["Cobalt", "#2c6fb0"],
   ["Rose", "#d95f86"], ["Cream", "#ece4d4"], ["Graphite", "#4a4f57"], ["Cocoa", "#7a4b34"],
 );

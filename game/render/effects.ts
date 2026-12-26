@@ -343,6 +343,27 @@ export class Effects {
     this.particles.emit({ at: middle, count: 1, colors: [rgb("#fff3cf", 2.6)], size: 1.9, life: 0.18, growth: 1.3 }, this.now);
   }
 
+  /** Glints rising round someone who is vanishing, or falling into place as they appear. */
+  teleport(feet: Vec3, colors: readonly Rgb[], direction: "in" | "out"): void {
+    const up = normalize(vec3(), feet);
+    const bright = colors.map((c) => c.map((v) => v * 2 + 0.08) as Rgb);
+    const high = direction === "in" ? 2.7 : 0.35;
+    const speed = direction === "in" ? -2.4 : 3.4;
+    for (let i = 0; i < 4; i++) {
+      const at = addScaled(vec3(), feet, up, high + i * 0.28);
+      this.particles.emit({ at, count: 7, velocity: scale(vec3(), up, speed), spread: 0.5, colors: bright, size: 0.05, life: 0.75, drag: 1.1, solid: i % 2, growth: 0.2, scatter: 0.42 }, this.now);
+    }
+  }
+
+  /** The streak left by someone crossing the planet as light. */
+  streak(at: Vec3, colors: readonly Rgb[]): void {
+    const up = normalize(vec3(), at);
+    const middle = addScaled(vec3(), at, up, 0.9);
+    const bright = colors.map((c) => c.map((v) => v * 1.5 + 0.06) as Rgb);
+    this.particles.emit({ at: middle, count: 2, spread: 0.3, colors: bright, size: 0.15, life: 0.6, drag: 1, growth: 0.1, scatter: 0.22 }, this.now);
+    this.particles.emit({ at: middle, count: 3, spread: 1.2, colors: bright, size: 0.06, life: 1, gravity: 1.2, solid: 1, drag: 1, growth: 0.2, scatter: 0.42 }, this.now);
+  }
+
   jetFlame(at: Vec3, up: Vec3): void {
     this.particles.emit({ at, count: 1, velocity: scale(vec3(), up, -5.5), spread: 0.5, colors: FIRE, size: 0.12, life: 0.2, growth: 0.15 }, this.now);
     if (Math.random() < 0.3) this.particles.emit({ at, count: 1, velocity: scale(vec3(), up, -2.4), spread: 0.6, colors: this.lit([rgb("#b9b1a8")]), size: 0.13, life: 0.65, solid: -1, growth: 3 }, this.now);

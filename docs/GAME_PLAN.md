@@ -23,7 +23,7 @@ We borrow the mechanics. All names, art and text are our own.
 | Galaxy | Empyre |
 |---|---|
 | Planets as chat rooms | Round 3D planets you can run all the way around |
-| Fly to a person | Jetpack hop that lands you next to them |
+| Fly to a person | Teleport: you break into shards, streak over the planet as light, and reassemble beside them |
 | Actions such as a kiss or hug | Animated two-person actions, plus slap, dance, salute and challenge to a duel |
 | Buying a planet | Everyone gets a free moonlet, and bigger planets are earned |
 | Wardens and allow/block lists | The same, plus a log of every kick |
@@ -258,7 +258,7 @@ Galaxy's reviews complain about harassment, scams and adults pressuring minors. 
 - **Planets are recipes, not downloads.** Twelve dials, a seed and a list of objects take a few KB. The browser builds the rest.
 - **The horizon hides people.** We don't draw or send players you can't see. This also stops most wallhacks, because the data never reaches the cheater.
 - **Low traffic.** All 50 players cost each person about 48 kbps when hanging out and 96 kbps in a fight, before we hide anyone.
-- **Avatars are drawn in batches**, with simpler versions further away.
+- **Everyone is drawn in one batch.** Each outfit is a list of small pieces from one shared wardrobe, at three levels of detail, so a planet full of different people costs the same as a planet of twins. Clothes are made the first time someone wears them.
 - **Empty planets are switched off.**
 
 The browser and server must build identical terrain, so the generator sticks to basic maths that gives the same result on every device.
@@ -280,9 +280,9 @@ Taken on a test machine with 50 people on one planet. Frame rate isn't listed, b
 | | Limit | Measured |
 |---|---|---|
 | Download before you can walk | 5 MB | 0.5 MB |
-| Draw calls | 100 | 27 to 41 |
-| Our own code per frame | – | about 1.4 ms |
-| Script memory | 300 MB for the whole tab | 18 to 31 MB, not counting graphics memory |
+| Draw calls | 100 | 26 to 40 |
+| Our own code per frame | – | about 1.3 ms |
+| Script memory | 300 MB for the whole tab | 38 to 44 MB, not counting graphics memory |
 | Server work per step | 5 ms | about 0.7 ms, 2.5 ms at worst |
 | Download while hanging out | 48 kbit/s | about 45 |
 | Download in a fight | 96 kbit/s | about 91, 98 for the busiest person |

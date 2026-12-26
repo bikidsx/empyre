@@ -34,7 +34,7 @@ export interface Body {
   airTime: number;
   /** Seconds of jetpack left. */
   fuel: number;
-  /** A jetpack hop to another person. Off while `hopDuration` is 0. */
+  /** Teleporting to another person. Off while `hopDuration` is 0. */
   hopTime: number;
   hopDuration: number;
   hopFrom: Vec3;
@@ -323,15 +323,28 @@ function approach(value: Vec3, target: Vec3, most: number): void {
   else addScaled(value, value, { x: target.x - value.x, y: target.y - value.y, z: target.z - value.z }, most / gap);
 }
 
-/** Starts a jetpack hop that lands at `target` (a direction from the planet's centre). */
+/** Seconds spent coming apart before you travel, and coming together after. You stand still for both. */
+export const DISSOLVE_SECONDS = 0.5;
+
+/** Starts a teleport to `target` (a direction from the planet's centre). */
 export function startHop(body: Body, target: Vec3, planetRadius: number): void {
   copy(body.hopFrom, body.position);
   normalize(body.hopTo, target);
   const angle = Math.acos(clamp(dot(normalize(vec3(), body.position), body.hopTo), -1, 1));
   body.hopTime = 0;
-  body.hopDuration = clamp((angle * planetRadius) / 16, 0.8, 4);
+  body.hopDuration = DISSOLVE_SECONDS * 2 + clamp((angle * planetRadius) / 90, 0.35, 1.5);
   body.grounded = false;
   set(body.velocity, 0, 0, 0);
+}
+
+/**
+ * How far through a teleport someone is, from 0 to 1. Up to 0.5 they're coming
+ * apart, at 0.5 they're light on the move, and after it they're coming together.
+ */
+export function hopPhase(body: Pick<Body, "hopTime" | "hopDuration">): number {
+  const { hopTime, hopDuration } = body;
+  if (hopTime < DISSOLVE_SECONDS) return (hopTime / DISSOLVE_SECONDS) * 0.5;
+  return 1 - Math.min(1, (hopDuration - hopTime) / DISSOLVE_SECONDS) * 0.5;
 }
 
 const hopStart = vec3();
@@ -339,7 +352,7 @@ const hopAxis = vec3();
 
 function stepHop(body: Body, world: World, dt: number, result: StepResult): void {
   body.hopTime = Math.min(body.hopDuration, body.hopTime + dt);
-  const t = body.hopTime / body.hopDuration;
+  const t = clamp((body.hopTime - DISSOLVE_SECONDS) / (body.hopDuration - DISSOLVE_SECONDS * 2), 0, 1);
   const eased = t * t * (3 - 2 * t);
   normalize(hopStart, body.hopFrom);
   const angle = Math.acos(clamp(dot(hopStart, body.hopTo), -1, 1));
@@ -357,7 +370,7 @@ function stepHop(body: Body, world: World, dt: number, result: StepResult): void
   world.support(support, body.hopTo, world.terrain.radiusAt(body.hopTo) + BODY_HEIGHT);
   const from = length(body.hopFrom);
   const to = Math.max(support.radius, world.seaRadius);
-  const arc = 2.5 + angle * world.env.radius * 0.16;
+  const arc = 1.5 + angle * world.env.radius * 0.14;
   const radius = Math.max(from + (to - from) * eased + arc * 4 * t * (1 - t), world.terrain.radiusAt(nextUp));
   scale(next, nextUp, radius);
   set(
@@ -365,15 +378,12 @@ function stepHop(body: Body, world: World, dt: number, result: StepResult): void
     (next.x - body.position.x) / dt, (next.y - body.position.y) / dt, (next.z - body.position.z) / dt,
   );
   copy(body.position, next);
-  body.airTime += dt;
-  result.jetting = t < 0.75;
 
   if (body.hopTime >= body.hopDuration) {
     body.hopDuration = body.hopTime = 0;
     set(body.velocity, 0, 0, 0);
     body.grounded = true;
     body.airTime = 0;
-    result.landed = 3;
     result.finishedHop = true;
   }
 }

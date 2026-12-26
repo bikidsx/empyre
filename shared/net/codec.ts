@@ -163,6 +163,10 @@ const ENDLESS = 65535;
 const frame = tangents();
 const up = vec3();
 
+/** How far through a teleport someone is travels in the byte that usually says where they're looking. */
+export const phaseToPitch = (phase: number): number => (phase - 0.5) * Math.PI;
+export const pitchToPhase = (pitch: number): number => clamp(pitch / Math.PI + 0.5, 0, 1);
+
 export function encodeSnapshot(snapshot: Snapshot): ArrayBuffer {
   const { self, players } = snapshot;
   const hopping = self !== null && self.body.hopDuration > 0;

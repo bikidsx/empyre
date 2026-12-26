@@ -5,6 +5,9 @@ import type { WeaponId } from "../../shared/sim/weapons";
 import type { Status } from "./session";
 import { createStore, type Store } from "./store";
 
+/** The part of your character being changed. */
+export type Dressing = "head" | "face" | "top" | "bottom";
+
 export type Screen = "title" | "look" | "galaxy" | "mixer" | "play";
 
 export interface ChatLine {
@@ -59,6 +62,7 @@ export type Safety =
 /** Everything the interface shows. The game writes it and React draws it. */
 export interface Hud {
   screen: Screen;
+  dressing: Dressing;
   status: Status | null;
   practice: boolean;
   planet: { id: string; name: string; law: Law };
@@ -111,7 +115,7 @@ export interface Hud {
 }
 
 export const createHud = (): Store<Hud> => createStore<Hud>({
-  screen: "title", status: null, practice: false, planet: { id: "first-light", name: "First Light", law: "haven" }, myId: 0,
+  screen: "title", dressing: "head", status: null, practice: false, planet: { id: "first-light", name: "First Light", law: "haven" }, myId: 0,
   health: 100, shield: 50, dead: false, respawnIn: 0, killedBy: null, gun: null, fuel: 1,
   safety: "haven", lightIn: null, lightTo: "dark", hour: 12, bloodMoon: false,
   people: 0, bots: 0, round: { phase: "open" }, roundLeft: 0, scores: [], showScores: false,

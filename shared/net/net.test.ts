@@ -4,7 +4,7 @@ import { flattenForward } from "../math/sphere";
 import { distance, dot, normalize, scale, vec3 } from "../math/vec3";
 import { TOWN } from "../planet/clock";
 import { randomDirection } from "../planet/terrain";
-import { packLook, randomLook, unpackLook } from "../sim/look";
+import { BOTTOM_NAMES, HEAD_NAMES, LOOK_LIMIT, packLook, randomLook, TOP_NAMES, unpackLook, type Look } from "../sim/look";
 import { startHop, stepBody, createStepResult } from "../sim/movement";
 import { clockAt, standAt, testWorld } from "../sim/testing";
 import { createArms, takeGun } from "../sim/weapons";
@@ -162,7 +162,7 @@ describe("messages from strangers", () => {
       '{"t":"act","action":"__proto__"}', '{"t":"act","action":"none"}', '{"t":"act","action":"slapped"}', '{"t":"act","action":"hug","target":-1}',
       '{"t":"act","action":"hug","target":1.5}', '{"t":"report","target":1,"reason":"idk"}', '{"t":"ping","at":null}',
       '{"t":"block","target":1}', '{"t":"reply","from":1,"action":"hug","yes":"yes"}', '{"t":"reply","from":1,"yes":true}',
-      JSON.stringify({ ...join, look: 99999999 }), JSON.stringify({ ...join, name: { evil: 1 } }), JSON.stringify({ ...join, adult: "true" }),
+      JSON.stringify({ ...join, look: LOOK_LIMIT }), JSON.stringify({ ...join, name: { evil: 1 } }), JSON.stringify({ ...join, adult: "true" }),
       JSON.stringify({ t: "chat", text: "a".repeat(MAX_MESSAGE_LENGTH) }),
     ];
     for (const text of bad) expect(parseClientMessage(text)).toBeNull();
@@ -175,12 +175,40 @@ describe("messages from strangers", () => {
   });
 });
 
-test("looks pack into one number and back", () => {
-  for (let i = 0; i < 300; i++) {
-    const look = randomLook(() => rng.next());
-    expect(unpackLook(packLook(look))).toEqual(look);
-  }
-  expect(unpackLook(-5)).toEqual(unpackLook(0));
+describe("looks", () => {
+  test("every choice packs into one number and back", () => {
+    const rng = new Rng(4);
+    for (let i = 0; i < 2000; i++) {
+      const look = randomLook(() => rng.next());
+      const packed = packLook(look);
+      expect(packed).toBeLessThan(LOOK_LIMIT);
+      expect(unpackLook(packed)).toEqual(look);
+    }
+  });
+
+  test("head, top and bottom change on their own", () => {
+    const start = randomLook(() => 0.4);
+    const change = (part: Partial<Look>) => unpackLook(packLook({ ...start, ...part }));
+    for (let head = 0; head < HEAD_NAMES.length; head++) expect(change({ head })).toEqual({ ...start, head });
+    for (let top = 0; top < TOP_NAMES.length; top++) expect(change({ top })).toEqual({ ...start, top });
+    for (let bottom = 0; bottom < BOTTOM_NAMES.length; bottom++) expect(change({ bottom })).toEqual({ ...start, bottom });
+    for (let bottomColour = 0; bottomColour < 8; bottomColour++) expect(change({ bottomColour })).toEqual({ ...start, bottomColour });
+    for (let topColour = 0; topColour < 8; topColour++) expect(change({ topColour })).toEqual({ ...start, topColour });
+  });
+
+  test("a character saved before tops and bottoms keeps its flight suit and colours", () => {
+    // Skin 2, suit 4, hair 1, hair colour 1, lights 3, packed the old way.
+    const old = (((2 * 8 + 4) * 8 + 1) * 8 + 1) * 8 + 3;
+    expect(unpackLook(old)).toEqual({ skin: 2, topColour: 4, bottomColour: 4, head: 1, hairColour: 1, glow: 3, face: 0, top: 0, bottom: 0 });
+  });
+
+  test("any number gives someone presentable", () => {
+    for (const packed of [-5, 0, 3.7, LOOK_LIMIT - 1, LOOK_LIMIT * 3 + 1]) {
+      const look = unpackLook(packed);
+      expect(look.head).toBeLessThan(HEAD_NAMES.length);
+      for (const value of Object.values(look)) expect(Number.isInteger(value) && value >= 0).toBe(true);
+    }
+  });
 });
 
 test("the town direction is safe to encode", () => {

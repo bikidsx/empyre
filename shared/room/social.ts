@@ -36,6 +36,12 @@ const REGULAR_AFTER_MS = 2 * 60_000;
 /** Moving ends an action, but not in the first moments, while the key that started it may still be down. */
 const SETTLE_TICKS = 14;
 
+/**
+ * In the middle of teleporting. Browsers run a moment ahead of the server, so
+ * someone who looks whole on their own screen may still have a few steps to go.
+ */
+const isAway = ({ body }: Resident): boolean => body.hopDuration - body.hopTime > 0.3;
+
 /** Chat, actions between people, blocking and reporting. */
 export class Social {
   private readonly chat: Report["chat"] = [];
@@ -101,7 +107,7 @@ export class Social {
   act(from: Resident, id: ActionId, targetId?: number): void {
     const { room } = this;
     const action = ACTIONS[id];
-    if (!action || from.dead || from.body.hopDuration > 0 || !from.actLimit.allow(room.now())) return;
+    if (!action || from.dead || isAway(from) || !from.actLimit.allow(room.now())) return;
     if (!action.pair) {
       if (!from.body.grounded) return;
       this.begin(from, action, null);
@@ -138,7 +144,7 @@ export class Social {
       from.tell({ t: "notice", text: `${target.name} said no thanks.` });
       return;
     }
-    if (from.dead || target.dead || from.body.hopDuration > 0 || target.body.hopDuration > 0) return;
+    if (from.dead || target.dead || isAway(from) || isAway(target)) return;
     if (distanceSq(from.body.position, target.body.position) > (ACTION_REACH * 2) ** 2) {
       from.tell({ t: "notice", text: `${target.name} said yes, but you’re too far apart.` });
       return;
@@ -215,7 +221,7 @@ export class Social {
     for (let i = this.questions.length - 1; i >= 0; i--) if (match(this.questions[i])) this.questions.splice(i, 1);
   }
 
-  // --- Flying to people ---
+  // --- Teleporting to people ---
 
   private hop(from: Resident, targetId: number): void {
     const { room } = this;
@@ -224,7 +230,7 @@ export class Social {
     if (this.apart(from, target)) return;
     if (room.spec.recipe.law === "warzone") return;
     if (isExposed(room.world, room.clock, from.up)) {
-      from.tell({ t: "notice", text: "You can’t fly to people from the dark. Get back to the light first." });
+      from.tell({ t: "notice", text: "You can’t teleport out of the dark. Get back to the light first." });
       return;
     }
     if (!from.hopLimit.allow(room.now())) return;

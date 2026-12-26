@@ -7,7 +7,7 @@ import type { ActionId } from "../sim/actions";
 import { orbitSpeed } from "../sim/comet";
 import { eyeOf } from "../sim/combat";
 import { Button, TICK_DT, TICK_RATE } from "../sim/constants";
-import { LOOK_LIMIT } from "../sim/look";
+import { packLook, randomLook } from "../sim/look";
 import { activeGun, WEAPONS } from "../sim/weapons";
 import type { Resident } from "./resident";
 import type { PlanetRoom } from "./room";
@@ -50,7 +50,7 @@ export class BotCrew {
     const taken = new Set([...this.room.residents.values()].map((r) => r.name));
     const name = NAMES.find((candidate, i) => !taken.has(candidate) && i >= n % NAMES.length) ??
       NAMES.find((candidate) => !taken.has(candidate)) ?? `Bot ${n}`;
-    const bot = this.room.add(name, Math.floor(this.room.random() * LOOK_LIMIT), `bot-${n}`, true);
+    const bot = this.room.add(name, packLook(randomLook(this.room.random)), `bot-${n}`, true);
     bot.brain = new Brain(bot, this.room);
   }
 

@@ -11,6 +11,107 @@ const { check, finish, problems } = createChecks();
 const FIRE = 4;
 const FOCUS = 16;
 
+/** The parts of your own character, as drawn. */
+const wearing = (page) => page.evaluate(() => {
+  const { head, face, top, bottom, topColour, bottomColour } = window.empyre.rigs.get(-1).look;
+  return { head, face, top, bottom, topColour, bottomColour };
+});
+
+/** Head, face, top and bottom on the character screen. */
+async function dressingUp(browser) {
+  const player = await open(browser, problems, "Cy", true);
+  const { page } = player;
+  await page.addInitScript(() => {
+    localStorage.setItem("empyre", JSON.stringify({ name: "Cy", look: 9876, token: "dressing-test-token-cy", adult: true, settings: { quality: "low" } }));
+  });
+  // Start on the smallest phone, where the panel doesn't fit.
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto(SITE);
+  await page.getByRole("button", { name: "Play", exact: true }).click();
+  await page.waitForFunction(() => window.empyre.rigs.get(-1)?.state.gone === 0);
+
+  await check("the 3D picture shows even when the panel has to scroll", async () => {
+    await page.locator("[role=group] [style*=blob]").first().waitFor();
+    await page.waitForTimeout(900);
+    const shot = (await page.screenshot({ clip: { x: 10, y: 10, width: 20, height: 20 } })).toString("base64");
+    const blue = await page.evaluate(async (data) => {
+      const picture = new Image();
+      picture.src = `data:image/png;base64,${data}`;
+      await picture.decode();
+      const canvas = Object.assign(document.createElement("canvas"), { width: 1, height: 1 });
+      const pen = canvas.getContext("2d");
+      pen.drawImage(picture, 0, 0);
+      return pen.getImageData(0, 0, 1, 1).data[2];
+    }, shot);
+    assert.ok(blue > 90, `the sky should be blue, not ${blue}`);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(400);
+  });
+
+  await check("head and bottom change separately, and nothing else does", async () => {
+    const before = await wearing(page);
+    await page.getByRole("button", { name: "Locs" }).click();
+    await page.getByRole("tab", { name: "Bottom" }).click();
+    await page.getByRole("button", { name: "Skirt" }).click();
+    await page.getByRole("button", { name: "Rose" }).click();
+    assert.deepEqual(await wearing(page), { ...before, head: 9, bottom: 6, bottomColour: 4 });
+    await player.shot("dressed");
+  });
+
+  await check("every choice has a real picture", async () => {
+    for (const [tab, count] of [["Head", 12], ["Face", 8], ["Top", 8], ["Bottom", 8]]) {
+      await page.getByRole("tab", { name: tab }).click();
+      const tiles = page.getByRole("group", { name: tab.toLowerCase() }).getByRole("button");
+      assert.equal(await tiles.count(), count);
+      const image = await page.waitForFunction((label) => {
+        const tile = document.querySelector(`[role=group][aria-label=${label}] [style*=blob]`);
+        return tile && tile.style.backgroundImage.slice(5, -2);
+      }, tab.toLowerCase());
+      // An empty picture has nothing in it. Different clothes make different pictures.
+      const sums = await page.evaluate(async ([url, many]) => {
+        const picture = new Image();
+        picture.src = url;
+        await picture.decode();
+        const canvas = Object.assign(document.createElement("canvas"), { width: picture.width, height: picture.height });
+        const pen = canvas.getContext("2d");
+        pen.drawImage(picture, 0, 0);
+        return Array.from({ length: many }, (_, i) => {
+          const { data } = pen.getImageData(i * picture.height, 0, picture.height, picture.height);
+          let sum = 0;
+          for (let k = 0; k < data.length; k += 4) sum += data[k] * 3 + data[k + 1] * 5 + data[k + 2] * 7 + data[k + 3];
+          return sum;
+        });
+      }, [await image.jsonValue(), count]);
+      assert.ok(sums.every((sum) => sum > 1e6), `empty pictures: ${sums}`);
+      assert.equal(new Set(sums).size, count);
+    }
+  });
+
+  await check("tapping your character picks the part you tapped", async () => {
+    await page.getByRole("tab", { name: "Head" }).click();
+    await page.waitForTimeout(900);
+    const chest = await page.evaluate(() => {
+      const game = window.empyre;
+      const { position } = game.rigs.get(-1).state;
+      const p = game.stage.camera.position.clone().copy(position).multiplyScalar(1 + 1.05 / Math.hypot(position.x, position.y, position.z)).project(game.stage.camera);
+      return { x: (p.x * 0.5 + 0.5) * innerWidth, y: (0.5 - p.y * 0.5) * innerHeight };
+    });
+    await page.touchscreen.tap(chest.x, chest.y);
+    await page.waitForFunction(() => window.empyre.hud.get().dressing === "top");
+    assert.equal(await page.getByRole("tab", { name: "Top" }).getAttribute("aria-selected"), "true");
+  });
+
+  await check("your outfit is saved exactly as you wear it", async () => {
+    const worn = await wearing(page);
+    await page.waitForTimeout(100);
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("empyre")).look);
+    assert.ok(saved > 2 ** 15);
+    await page.evaluate((look) => window.empyre.setLook(look), saved);
+    assert.deepEqual(await wearing(page), worn);
+  });
+}
+
 /** Lands on Crater Nine with bots that stand still, so nothing interrupts. */
 async function practise({ page, name }) {
   await page.addInitScript((who) => {
@@ -188,6 +289,6 @@ async function phone(browser) {
 }
 
 const browser = await launch();
-await Promise.all([desktop(browser), phone(browser)]);
+await Promise.all([desktop(browser), phone(browser), dressingUp(browser)]);
 await browser.close();
 finish();

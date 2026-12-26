@@ -130,7 +130,9 @@ export class Session {
     }, RETRY_MS[next]);
   }
 
+  /** Leaves on purpose, so your place is free at once. */
   close(): void {
+    if (!this.closed) this.say({ t: "leave" });
     this.closed = true;
     this.transport?.close();
     this.transport = null;

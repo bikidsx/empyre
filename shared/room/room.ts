@@ -1,7 +1,7 @@
 import { flattenForward } from "../math/sphere";
 import { copy, distanceSq, dot, length, normalize, scale, vec3, type Vec3 } from "../math/vec3";
 import {
-  decodeInputs, encodeSnapshot, Flag, type NetInput, type PlayerView, type SelfView, type Snapshot,
+  decodeInputs, encodeSnapshot, Flag, phaseToPitch, type NetInput, type PlayerView, type SelfView, type Snapshot,
 } from "../net/codec";
 import {
   parseClientMessage, PROTOCOL_VERSION, type ClientMessage, type ErrorCode, type Person, type ServerMessage,
@@ -12,7 +12,7 @@ import { World } from "../planet/world";
 import { actionIndex, ACTIONS } from "../sim/actions";
 import { MAX_HEALTH, MAX_SHIELD, TICK_DT } from "../sim/constants";
 import { isExposed } from "../sim/law";
-import { createStepResult, stepBody } from "../sim/movement";
+import { createStepResult, hopPhase, stepBody } from "../sim/movement";
 import { activeGun, currentSpread, stepArms, weaponIndex } from "../sim/weapons";
 import { BotCrew } from "./bots";
 import { Fight } from "./fight";
@@ -134,6 +134,8 @@ export class PlanetRoom {
       send(link, { t: "pong", at: message.at, time: this.now() });
     } else if (message.t === "join") {
       if (!resident && !this.waiting.some((w) => w.link === link)) this.join(link, message);
+    } else if (message.t === "leave") {
+      this.depart(link);
     } else if (resident) {
       resident.activeAt = this.now();
       this.social.handle(resident, message);
@@ -234,6 +236,15 @@ export class PlanetRoom {
     this.byLink.delete(link);
     resident.link = null;
     resident.goneSince = this.now();
+  }
+
+  /** Someone chose to go. Their place is free right away. */
+  private depart(link: Link): void {
+    const resident = this.byLink.get(link);
+    if (!resident) return this.drop(link);
+    this.remove(resident);
+    this.admit();
+    this.bots.balance();
   }
 
   private welcome(r: Resident): void {
@@ -402,11 +413,13 @@ export class PlanetRoom {
 
   private view(r: Resident): PlayerView {
     const forward = r.facing ?? r.body.forward;
+    const teleporting = r.body.hopDuration > 0;
     return {
       id: r.id,
       position: r.body.position,
       forward: flattenForward(vec3(), forward, r.up),
-      pitch: r.facing ? 0 : Math.asin(Math.max(-1, Math.min(1, dot(r.aim, r.up)))),
+      // Nobody looks anywhere while teleporting, so the angle says how far along they are.
+      pitch: teleporting ? phaseToPitch(hopPhase(r.body)) : r.facing ? 0 : Math.asin(Math.max(-1, Math.min(1, dot(r.aim, r.up)))),
       flags:
         (r.body.grounded ? Flag.Grounded : 0) | (r.jetting ? Flag.Jetting : 0) |
         (this.tick < r.firingUntil ? Flag.Firing : 0) | (r.dead ? Flag.Dead : 0) |
@@ -414,7 +427,7 @@ export class PlanetRoom {
         (r.arms.reload > 0 ? Flag.Reloading : 0) | (r.depth > 0.3 ? Flag.Wet : 0),
       // 7 means empty hands: guns are put away wherever they can't be used.
       weapon: isExposed(this.world, this.clock, r.up) ? weaponIndex(activeGun(r.arms).id) : 7,
-      action: r.action ? actionIndex(r.action.id) : 0,
+      action: teleporting ? TELEPORT : r.action ? actionIndex(r.action.id) : 0,
       condition: r.dead ? 0 : (r.vitals.health + r.vitals.shield) / (MAX_HEALTH + MAX_SHIELD),
     };
   }
@@ -458,6 +471,8 @@ export function refusal(join: Extract<ClientMessage, { t: "join" }>): { code: Er
   if (!join.adult) return { code: "adult", text: "Empyre is for people aged 18 or over." };
   return cleanName(join.name) ? null : { code: "name", text: "Please choose a different name." };
 }
+
+const TELEPORT = actionIndex("teleport");
 
 /** How far around the planet the horizon is from this height, as a cosine and sine. */
 function dip(base: number, height: number): { cos: number; sin: number } {

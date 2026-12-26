@@ -12,7 +12,7 @@ export interface Kit {
 export type SoundName =
   | "sidearm" | "buzzer" | "scattergun" | "ranger" | "longshot" | "comet"
   | "step" | "step-ice" | "jump" | "land" | "bounce" | "splash" | "reload" | "swap" | "empty" | "pickup" | "heal"
-  | "hit" | "headshot" | "kill" | "hurt" | "death" | "respawn" | "boom" | "thunder"
+  | "hit" | "headshot" | "kill" | "hurt" | "death" | "beam-in" | "beam-out" | "boom" | "thunder"
   | "chat" | "ask" | "tap" | "slap" | "sparkle" | "round-start" | "round-end" | "blood-moon";
 
 export function makeKit(ctx: BaseAudioContext): Kit {
@@ -187,9 +187,18 @@ export const SOUNDS: Record<SoundName, Recipe> = {
     for (let i = 0; i < 7; i++) tone(k, o, t, { gain: 0.07, decay: 0.32, from: 2600 - i * 260 + (i % 2) * 400, delay: 0.05 + i * 0.06 });
     hiss(k, o, t, { gain: 0.16, attack: 0.04, decay: 0.7, type: "highpass", from: 3000 });
   },
-  respawn: (k, o, t) => {
-    tone(k, o, t, { gain: 0.2, attack: 0.05, decay: 0.45, from: 130, to: 520 });
-    hiss(k, o, t, { gain: 0.12, attack: 0.2, decay: 0.3, type: "bandpass", from: 400, to: 3400 });
+  // Falling glints that land on a warm chord.
+  "beam-in": (k, o, t) => {
+    hiss(k, o, t, { gain: 0.13, attack: 0.32, decay: 0.4, type: "bandpass", from: 5200, to: 700 });
+    for (const [i, f] of [2093, 1760, 1397, 1175, 880].entries()) tone(k, o, t, { gain: 0.05, attack: 0.004, decay: 0.24, from: f, delay: i * 0.085 });
+    for (const f of [174.6, 261.6, 349.2]) tone(k, o, t, { gain: 0.085, attack: 0.05, decay: 0.75, type: "triangle", from: f, delay: 0.46 });
+    tone(k, o, t, { gain: 0.24, decay: 0.24, from: 130, to: 58, delay: 0.5 });
+  },
+  // The same thing upwards, breaking up as it goes.
+  "beam-out": (k, o, t) => {
+    tone(k, o, t, { gain: 0.15, attack: 0.03, decay: 0.55, type: "triangle", from: 175, to: 700 });
+    hiss(k, o, t, { gain: 0.12, attack: 0.22, decay: 0.42, type: "bandpass", from: 600, to: 6200 });
+    for (const [i, f] of [784, 988, 1319, 1760, 2349].entries()) tone(k, o, t, { gain: 0.05, attack: 0.004, decay: 0.2, from: f, delay: 0.06 + i * 0.075 });
   },
   boom: (k, o, t, v) => {
     tone(k, o, t, { gain: 0.95, decay: 0.7, from: 125, to: 26 });

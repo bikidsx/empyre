@@ -154,9 +154,9 @@ export function Shell({ start }: { start: string | null }) {
       {game && saved && screen === "look" && (
         <main>
           <Character
-            name={saved.name} look={saved.look} error={nameError}
+            game={game} name={saved.name} look={saved.look} error={nameError}
             onName={(name) => { update({ name }); setNameError(null); }}
-            onLook={(look) => { update({ look }); game.tick(); game.setLook(look, true); }}
+            onLook={(look, greet) => { update({ look }); game.tick(); game.setLook(look, greet); }}
             onDone={() => {
               if (!checkName(saved.name)) {
                 setNameError(saved.name.trim() ? "Please choose a different name." : "What should people call you?");

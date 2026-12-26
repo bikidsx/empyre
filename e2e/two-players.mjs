@@ -19,7 +19,8 @@ async function arrive({ page, name, shot }, path) {
   await page.getByRole("button", { name: "Choose a planet" }).click();
   await page.getByText("What should people call you?").waitFor();
   await page.getByLabel("Your name").fill(name);
-  await page.getByRole("tab", { name: "Suit" }).click();
+  await page.getByRole("tab", { name: "Top" }).click();
+  await page.getByRole("button", { name: "Hoodie" }).click();
   await page.getByRole("button", { name: "Pine" }).click();
   await shot("character");
   await page.getByRole("button", { name: "Choose a planet" }).click();
@@ -50,6 +51,14 @@ const idOf = async (from, name) => {
     assert.equal(await ada.page.getByRole("button", { name: "Jump. Hold to fly" }).count(), 0);
   });
 
+  await check("everyone sees the outfit you put together", async () => {
+    const seen = await bo.page.evaluate((id) => window.empyre.rigs.get(id)?.look ?? null, adaId);
+    const worn = await ada.page.evaluate(() => window.empyre.rigs.get(-1).look);
+    assert.deepEqual(seen, worn);
+    assert.equal(worn.top, 2);
+    assert.equal(worn.topColour, 2);
+  });
+
   await check("walking works with keys", async () => {
     const at = () => ada.page.evaluate(() => ({ ...window.empyre.session.prediction.body.position }));
     const from = await at();
@@ -68,12 +77,12 @@ const idOf = async (from, name) => {
     await bo.page.getByRole("button", { name: "Close" }).click();
   });
 
-  await check("flying to someone lands you beside them", async () => {
+  await check("teleporting to someone puts you beside them", async () => {
     await ada.page.evaluate((id) => window.empyre.openPerson(id), boId);
     const card = ada.page.getByRole("region", { name: "Bo" });
     await card.waitFor();
     await ada.shot("person");
-    const fly = card.getByRole("button", { name: "Fly to Bo" });
+    const fly = card.getByRole("button", { name: "Teleport to Bo" });
     if (await fly.count()) await fly.click();
     else await card.getByRole("button", { name: "Close" }).click();
     await ada.page.waitForFunction((id) => {

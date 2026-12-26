@@ -3,6 +3,7 @@ import { tangentFrame, tangents } from "../../shared/math/sphere";
 import { TOWN } from "../../shared/planet/clock";
 import { offset } from "../../shared/planet/layout";
 import type { World } from "../../shared/planet/world";
+import type { Dressing } from "./hud";
 
 export interface Shot {
   position: Vector3;
@@ -58,18 +59,32 @@ export function titleShot(world: World, aspect: number, seconds: number): Shot {
   return aimed(position, target, up, fov, aspect < 1 ? 0.16 : 0.1);
 }
 
-/** Close on your character, with the square behind them. */
-export function portraitShot(world: World, feet: Vector3, forward: Vector3, aspect: number): Shot {
+/** Which part of a character to show while changing each one: its middle, and how much around it, in metres. */
+const FRAMES: Record<Dressing, { middle: number; tall: number; wide: number }> = {
+  head: { middle: 1.42, tall: 1.2, wide: 1.1 }, face: { middle: 1.42, tall: 0.92, wide: 0.9 },
+  top: { middle: 1.14, tall: 1.6, wide: 1.25 }, bottom: { middle: 0.56, tall: 1.3, wide: 1.15 },
+};
+
+/** Shares of the picture hidden behind a panel, from 0 to 1. */
+export interface Cover {
+  right: number;
+  bottom: number;
+}
+
+/** Close on your character, in the middle of whatever part of the picture is free. */
+export function portraitShot(world: World, feet: Vector3, forward: Vector3, aspect: number, dressing: Dressing, cover: Cover): Shot {
   const up = feet.clone().normalize();
-  const fov = 34;
-  const tall = aspect < 1;
-  // On a phone the panel covers the lower half, so stand further back and higher in the picture.
-  const distance = tall ? 8.2 : 4.4;
+  const frame = FRAMES[dressing];
+  const distance = 5.4;
+  const free = { tall: Math.max(0.25, 1 - cover.bottom), wide: Math.max(0.25, 1 - cover.right) };
+  // Zoom until the frame fills the free part, whichever way is tighter.
+  const half = Math.max(frame.tall / free.tall, frame.wide / free.wide / aspect) / 2 / distance;
+  const fov = (Math.atan(half) * 360) / Math.PI;
   const side = forward.clone().cross(up).normalize();
   const position = feet.clone().addScaledVector(up, 1.45).addScaledVector(forward, distance).addScaledVector(side, -0.5);
-  const target = feet.clone().addScaledVector(up, 1.02);
-  const shot = aimed(position, target, up, fov, tall ? 0.138 : 0);
-  if (!tall) shot.rotation.multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), -0.17));
+  const target = feet.clone().addScaledVector(up, frame.middle);
+  const shot = aimed(position, target, up, fov, Math.atan(cover.bottom * half));
+  shot.rotation.multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), -Math.atan(cover.right * half * aspect)));
   return shot;
 }
 

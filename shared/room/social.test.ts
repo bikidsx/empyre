@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { distance, dot, length } from "../math/vec3";
+import { pitchToPhase } from "../net/codec";
 import { OFFICIAL_PLANETS } from "../planet/catalog";
 import { TOWN } from "../planet/clock";
 import { offset } from "../planet/layout";
@@ -154,7 +155,7 @@ describe("actions", () => {
   });
 });
 
-describe("flying to someone", () => {
+describe("teleporting to someone", () => {
   test("lands you next to them", () => {
     const { t, ada, bo } = pair();
     t.put(bo.r, opposite(TOWN));
@@ -163,6 +164,42 @@ describe("flying to someone", () => {
     const gap = distance(ada.r.body.position, bo.r.body.position);
     expect(gap).toBeGreaterThan(1);
     expect(gap).toBeLessThan(3);
+  });
+
+  test("you can ask for a hug the moment you arrive, but not on the way", () => {
+    const { t, ada, bo } = pair();
+    t.put(bo.r, offset(ada.r.up, 20, 0, 60));
+    t.say(ada.link, { t: "hop", target: bo.r.id });
+    t.run(TICK_RATE / 4);
+    t.say(ada.link, { t: "act", action: "hug", target: bo.r.id });
+    expect(bo.link.last("ask")).toBeUndefined();
+    // Ada's browser is a few steps ahead, so she sees herself arrive before the server does.
+    while (ada.r.body.hopDuration - ada.r.body.hopTime > 0.1) t.run(1);
+    expect(ada.r.body.hopDuration).toBeGreaterThan(0);
+    t.say(ada.link, { t: "act", action: "hug", target: bo.r.id });
+    expect(bo.link.last("ask")).toEqual({ t: "ask", from: ada.r.id, action: "hug" });
+    t.say(bo.link, { t: "reply", from: ada.r.id, action: "hug", yes: true });
+    t.run(20);
+    expect(ada.r.action?.id).toBe("hug");
+    expect(distance(ada.r.body.position, bo.r.body.position)).toBeLessThan(0.9);
+  });
+
+  test("everyone nearby sees them come apart, and then come together", () => {
+    const { t, ada, bo } = pair();
+    t.put(bo.r, offset(ada.r.up, 9, 0, 60));
+    const cy = t.land("Cy");
+    t.put(cy.r, offset(ada.r.up, 4, 4, 60));
+    t.say(ada.link, { t: "hop", target: bo.r.id });
+    const seen: number[] = [];
+    t.run(3 * TICK_RATE, () => {
+      const view = cy.link.snapshots.at(-1)?.players.find((p) => p.id === ada.r.id);
+      if (view && view.action === ACTION_IDS.indexOf("teleport")) seen.push(pitchToPhase(view.pitch));
+    });
+    expect(Math.min(...seen)).toBeLessThan(0.25);
+    expect(Math.max(...seen)).toBeGreaterThan(0.75);
+    expect(seen.some((phase) => Math.abs(phase - 0.5) < 0.02)).toBe(true);
+    for (let i = 1; i < seen.length; i++) expect(seen[i]).toBeGreaterThanOrEqual(seen[i - 1]);
+    expect(cy.link.snapshots.at(-1)!.players.find((p) => p.id === ada.r.id)!.action).toBe(0);
   });
 
   test("isn't possible in a Warzone, or out of the dark on a Wild planet", () => {

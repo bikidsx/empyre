@@ -1,30 +1,32 @@
 import { Vector3 } from "three";
 import { flattenForward } from "../../shared/math/sphere";
 import { addScaled, copy, cross, distance, dot, length, normalize, scale, sub, vec3, type Vec3 } from "../../shared/math/vec3";
-import { Flag } from "../../shared/net/codec";
+import { Flag, phaseToPitch } from "../../shared/net/codec";
 import type { Person, ReportReason, ServerMessage } from "../../shared/net/messages";
 import { OFFICIAL_PLANETS, type PlanetSpec } from "../../shared/planet/catalog";
 import { createClock, localHour, nextLightChange, readClock, sunHeight, TOWN, weatherStrength, type Clock } from "../../shared/planet/clock";
 import { offset } from "../../shared/planet/layout";
 import { World } from "../../shared/planet/world";
 import { PlanetRoom } from "../../shared/room/room";
-import { ACTION_IDS, ACTIONS, actionLine, ACTION_REACH, type ActionId } from "../../shared/sim/actions";
+import { ACTION_IDS, actionIndex, ACTIONS, actionLine, ACTION_REACH, type ActionId } from "../../shared/sim/actions";
 import { stepComet, type Comet } from "../../shared/sim/comet";
 import { eyeOf, rayBody } from "../../shared/sim/combat";
+import { CHOICES, unpackLook } from "../../shared/sim/look";
 import { Button, MAX_HEALTH, MAX_SHIELD, TICK_DT } from "../../shared/sim/constants";
-import { FUEL_SECONDS } from "../../shared/sim/movement";
+import { FUEL_SECONDS, hopPhase } from "../../shared/sim/movement";
 import { activeGun, currentSpread, pelletDirection, WEAPON_IDS, weaponIndex, WEAPONS } from "../../shared/sim/weapons";
 import { SoundStage } from "../audio/sound";
-import { GLOWS, SUITS } from "../render/avatar-model";
-import { AvatarView } from "../render/avatar-view";
+import { CLOTHES, GLOWS, Wardrobe } from "../render/avatar-model";
+import { AvatarView, type AvatarState } from "../render/avatar-view";
 import { Effects } from "../render/effects";
 import { MUZZLES } from "../render/gun-models";
+import { FRAMINGS, Mirror } from "../render/mirror";
 import type { Rgb } from "../render/palette";
 import { HEALTH_COLOR, pickupColor, PickupView } from "../render/pickup-view";
 import { QUALITY, Stage, type QualityLevel } from "../render/stage";
 import { Controls, type Press } from "./controls";
-import { Director, orbitShot, portraitShot, titleShot } from "./director";
-import { createHud, type ChatLine, type Hud, type Screen } from "./hud";
+import { Director, orbitShot, portraitShot, titleShot, type Cover } from "./director";
+import { createHud, type ChatLine, type Dressing, type Hud, type Screen } from "./hud";
 import { Interpolator, type Seen } from "./interpolation";
 import { Labels, type LabelInput } from "./labels";
 import { guessQuality, Pacer, type Pace } from "./pacer";
@@ -52,6 +54,13 @@ export interface GameSettings {
 }
 
 const ME = -1;
+const TELEPORT = actionIndex("teleport");
+/** Seconds someone takes to vanish after leaving. */
+const DEPART_SECONDS = 0.85;
+/** When you land, the camera is still on its way down. Appear as it gets there. */
+const LANDING_DELAY = 0.75;
+/** Milliseconds a frame may spend making clothes nobody was wearing before. */
+const SEWING_MS = 3;
 const CHAT_KEPT = 60;
 const FEED_KEPT = 5;
 const FEED_SECONDS = 7;
@@ -80,6 +89,8 @@ export class Game {
 
   private spec: PlanetSpec = OFFICIAL_PLANETS[0];
   private world: World;
+  private readonly wardrobe = new Wardrobe();
+  private mirror: Mirror | null = null;
   private effects!: Effects;
   private avatars!: AvatarView;
   private pickups!: PickupView;
@@ -99,6 +110,7 @@ export class Game {
   private frameHandle = 0;
   private running = false;
   private orbitTurn = 0;
+  private lastScreen: Screen | null = null;
   private away = 0;
   private nextSpec: PlanetSpec | null = null;
   private myLook = 0;
@@ -123,10 +135,21 @@ export class Game {
   private respawnAt = 0;
   private wasReloading = false;
   private wasDead = false;
+  private sewn = false;
   private lineKey = 0;
   private readonly feedTimes = new Map<number, number>();
   private bloodMoon = false;
   private demoAction: { id: ActionId; until: number } | null = null;
+  /** People who have just left, coming apart where they stood. */
+  private ghosts: { id: number; state: AvatarState; since: number }[] = [];
+  /** People who landed a moment ago and haven't been drawn yet. */
+  private readonly newcomers = new Set<number>();
+  private readonly calm = matchMedia("(prefers-reduced-motion: reduce)");
+  /** How far you've turned your character round on its own screen, in radians. */
+  private spin = 0;
+  /** How much of the picture the character screen's panel hides. */
+  private cover: Cover = { right: 0, bottom: 0 };
+  private spinDrag: { id: number; x: number; y: number; from: number; moved: boolean } | null = null;
   private readonly watchVisibility = () => this.sound.setPaused(document.hidden);
   private readonly touched = () => this.sound.nudge();
 
@@ -146,6 +169,10 @@ export class Game {
     this.titleTime = (3 + 0.69 - this.world.env.dayOffset) * this.world.env.dayLength;
     document.addEventListener("visibilitychange", this.watchVisibility);
     for (const type of ["pointerdown", "pointerup", "keydown"]) addEventListener(type, this.touched, true);
+    parts.surface.addEventListener("pointerdown", this.turnStart);
+    addEventListener("pointermove", this.turnMove);
+    addEventListener("pointerup", this.turnEnd);
+    addEventListener("pointercancel", this.turnEnd);
   }
 
   start(): void {
@@ -165,11 +192,16 @@ export class Game {
     cancelAnimationFrame(this.frameHandle);
     document.removeEventListener("visibilitychange", this.watchVisibility);
     for (const type of ["pointerdown", "pointerup", "keydown"]) removeEventListener(type, this.touched, true);
+    this.parts.surface.removeEventListener("pointerdown", this.turnStart);
+    removeEventListener("pointermove", this.turnMove);
+    removeEventListener("pointerup", this.turnEnd);
+    removeEventListener("pointercancel", this.turnEnd);
     this.session?.close();
     this.controls.dispose();
     this.labels.clear();
     this.sound.dispose();
     this.clearWorld();
+    this.wardrobe.dispose();
     this.stage.dispose();
   }
 
@@ -202,6 +234,8 @@ export class Game {
     this.rigs.clear();
     this.comets.clear();
     this.departed.clear();
+    this.newcomers.clear();
+    this.ghosts = [];
     this.blocked.clear();
     this.seenNow = new Map();
     this.onTargetFor = 0;
@@ -212,7 +246,8 @@ export class Game {
     if (!this.effects) return;
     this.stage.scene.remove(this.effects.group, this.avatars.group, this.pickups.group);
     this.stage.shadowScene.remove(this.avatars.casters);
-    this.stage.retire(this.effects, this.avatars, this.pickups);
+    this.stage.retire(this.effects, this.avatars, this.pickups, ...(this.mirror ? [this.mirror] : []));
+    this.mirror = null;
   }
 
   private showWorld(spec: PlanetSpec, world: World): void {
@@ -222,8 +257,9 @@ export class Game {
     const { env } = this.stage.setPlanet(world);
     env.values.uTime.value = this.seconds;
     this.effects = new Effects(world, env);
-    this.avatars = new AvatarView(env);
+    this.avatars = new AvatarView(env, this.wardrobe);
     this.avatars.setDetail(QUALITY[this.stage.quality].detail);
+    this.avatars.setCalm(this.calm.matches);
     this.pickups = new PickupView(world, env);
     this.stage.scene.add(this.effects.group, this.avatars.group, this.pickups.group);
     this.stage.shadowScene.add(this.avatars.casters);
@@ -245,11 +281,14 @@ export class Game {
     this.seconds += dt;
     const { clientWidth, clientHeight } = this.parts.canvas;
     this.applyPace();
+    this.wardrobe.begin(SEWING_MS);
     this.stage.resize(clientWidth, clientHeight);
 
     const { screen } = this.hud.get();
     if (screen === "play" && this.session) this.playFrame(this.session, dt, Math.min(MOST_CATCH_UP, Math.max(0, real)));
     else this.menuFrame(screen, dt);
+    // Get ahead with the clothes while there's nothing else to do.
+    if (screen !== "play" && !this.sewn) this.sewn = this.wardrobe.prepare(SEWING_MS);
 
     this.nextPace = this.pacer.frame(real) ?? this.nextPace;
   }
@@ -282,7 +321,7 @@ export class Game {
       const feet = this.standingSpot();
       const forward = normalize(vec3(), sub(vec3(), offset(TOWN, -40, -9, env.radius), TOWN));
       if (screen === "look") {
-        this.drawMyself(feet, forward, dt);
+        this.drawMyself(feet, this.turned(forward, feet), dt);
         // Passers-by keep out of your portrait.
         for (const [id, seen] of this.seenNow) if (distance(seen.position, feet) < 3.4) this.seenNow.delete(id);
       }
@@ -290,8 +329,9 @@ export class Game {
       this.avatars.end();
       const shot = screen === "title"
         ? titleShot(world, this.aspect, this.seconds)
-        : portraitShot(world, new Vector3(feet.x, feet.y, feet.z), new Vector3(forward.x, forward.y, forward.z), this.aspect);
-      this.director.apply(camera, shot, screen, 1.5, dt);
+        : portraitShot(world, new Vector3(feet.x, feet.y, feet.z), new Vector3(forward.x, forward.y, forward.z), this.aspect, this.hud.get().dressing, this.cover);
+      const fresh = this.lastScreen !== screen;
+      this.director.apply(camera, shot, screen === "title" ? screen : `look-${this.hud.get().dressing}`, fresh ? 1.5 : 0.55, dt);
       this.focus.set(feet.x, feet.y, feet.z);
     } else {
       this.changePlanet(dt);
@@ -300,21 +340,28 @@ export class Game {
       const sunside = Math.atan2(this.clock.sun.x, this.clock.sun.z) + 0.85;
       this.orbitTurn += dt * 0.05;
       this.avatars.begin();
+      this.drawGhosts(dt);
       this.avatars.end();
       this.director.apply(camera, orbitShot(world, this.aspect, sunside + Math.sin(this.orbitTurn) * 0.5, this.away, screen === "mixer"), screen === "mixer" ? "mixer" : "orbit", 1.4, dt);
       this.focus.copy(camera.position).setLength(env.radius);
     }
+    this.lastScreen = screen;
     this.labels.update([], camera, 1, 1, this.seconds);
     this.finishFrame(this.clock, dt, screen === "title" || screen === "look" ? this.titleTime : Date.now());
   }
 
-  /** A day passes quickly behind the title. On the character screen it settles in the morning. */
+  /** A day passes quickly behind the title. On the character screen it rolls to mid-morning, when the sun is on your face. */
   private runTitleClock(screen: Screen, dt: number): void {
     const { env } = this.world;
     const speed = env.dayLength / TITLE_DAY_SECONDS;
     const { phase } = this.clock;
-    if (screen === "title") this.titleTime += dt * speed;
-    else this.titleTime += dt * (phase > 0.33 && phase < 0.42 ? 1000 : speed * 5);
+    if (screen === "title") {
+      this.titleTime += dt * speed;
+      return;
+    }
+    // Forwards or back, whichever is nearer.
+    const ahead = ((0.37 - phase + 1.5) % 1) - 0.5;
+    this.titleTime += Math.max(-speed * 18 * dt, Math.min(speed * 18 * dt, ahead * env.dayLength * Math.min(1, dt * 5)));
   }
 
   private stepBackdrop(dt: number): void {
@@ -344,7 +391,42 @@ export class Game {
       id: ME, look: this.myLook, position: feet, velocity: vec3(), forward, pitch: 0, flags: Flag.Grounded, weapon: 7,
       action: this.demoAction ? ACTION_IDS.indexOf(this.demoAction.id) : 0,
     }, this.world, this.clock, this.seconds, dt, true);
-    this.avatars.add(ME, rig.state, dt, 1);
+    this.showBeam(rig);
+    if ((rig.state.gone ?? 0) < 1) this.avatars.add(ME, rig.state, dt, 1);
+  }
+
+  /** Sparks and sound as someone starts to appear or vanish, and their trail in between. */
+  private showBeam(rig: Rig): void {
+    const { look, state } = rig;
+    if (!rig.beam && !rig.streaking) return;
+    const colors = [CLOTHES[look.topColour], CLOTHES[look.bottomColour], GLOWS[look.glow]];
+    if (rig.streaking) this.effects.streak(state.position, colors);
+    if (!rig.beam) return;
+    this.effects.teleport(state.position, colors, rig.beam);
+    this.sound.play(rig.beam === "in" ? "beam-in" : "beam-out", state.position, 0.9);
+  }
+
+  /** People who left come apart where they were standing. */
+  private drawGhosts(dt: number): void {
+    this.ghosts = this.ghosts.filter((ghost) => {
+      const gone = (this.seconds - ghost.since) / DEPART_SECONDS;
+      if (gone < 1) {
+        ghost.state.gone = Math.max(ghost.state.gone ?? 0, gone);
+        ghost.state.arriving = false;
+        this.avatars.add(ghost.id, ghost.state, dt, distance(ghost.state.position, this.stage.camera.position));
+        return true;
+      }
+      this.avatars.forget(ghost.id);
+      return false;
+    });
+  }
+
+  /** Leaves someone behind to vanish on their own. */
+  private vanish(id: number, rig: Rig): void {
+    rig.beam = "out";
+    rig.streaking = false;
+    this.showBeam(rig);
+    this.ghosts.push({ id, state: rig.state, since: this.seconds });
   }
 
   private rigFor(id: number, look: number): Rig {
@@ -395,7 +477,7 @@ export class Game {
     if (!session.dead) prediction.drawn(this.drawn, this.sinceStep, clock, dt);
     if (this.wasDead && !session.dead) {
       this.faceTown();
-      this.sound.play("respawn");
+      this.rigFor(ME, this.myLook).arrive(this.seconds);
     }
     this.wasDead = session.dead;
     view.moveTo(this.drawn);
@@ -405,6 +487,7 @@ export class Game {
 
     this.avatars.begin();
     this.drawPeople(this.seenNow, dt, true);
+    this.drawGhosts(dt);
     this.drawSelf(session, dt, armed);
     this.avatars.end();
     this.updateRows();
@@ -440,7 +523,7 @@ export class Game {
     this.view.face(sub(vec3(), offset(TOWN, 18, 0, this.world.env.radius), normalize(vec3(), body.position)));
     this.view.pitch = restingPitch(this.world.env.radius);
     copy(this.facing, this.view.forward);
-    this.sound.play("respawn");
+    this.rigFor(ME, this.myLook).arrive(this.seconds + LANDING_DELAY);
     this.giveControl();
   }
 
@@ -557,7 +640,9 @@ export class Game {
   private aimCamera(dt: number, zoom: number): void {
     const { camera } = this.stage;
     const { position, look, up } = this.camera;
-    const base = this.aspect < 1 ? 76 : 66;
+    // The world stretches past as you cross it.
+    const rushing = !this.calm.matches && this.rigs.get(ME)?.streaking === true;
+    const base = (this.aspect < 1 ? 76 : 66) * (rushing ? 1.3 : 1);
     const wanted = (Math.atan(Math.tan((base * Math.PI) / 360) / zoom) * 360) / Math.PI;
     const shake = this.effects.shake ** 2 * 0.05;
     const wobble = (n: number) => (Math.sin(this.seconds * 47 * n) + Math.sin(this.seconds * 31 * n + 1.3)) * shake * 0.5;
@@ -581,15 +666,22 @@ export class Game {
     this.rows.clear();
     const eye = this.stage.camera.position;
     for (const person of seen.values()) {
-      if (person.flags & Flag.Dead) continue;
+      if (person.flags & Flag.Dead) {
+        const rig = this.rigs.get(person.id);
+        if (rig) rig.wasDead = true;
+        continue;
+      }
       const known = this.session?.people.get(person.id);
       if (this.session && !known) continue;
       const rig = this.rigs.get(person.id) ?? this.rigFor(person.id, known?.look ?? 0);
+      if (this.newcomers.delete(person.id) || rig.wasDead) rig.arrive(this.seconds);
+      rig.wasDead = false;
       const state = rig.update({ ...person, look: 0 } as Sighting, this.world, this.session?.clock ?? this.clock, this.seconds, dt, false);
       rig.setLeads(person.id > (this.session?.id ?? 0));
       rig.seenAt = this.seconds;
       const metres = distance(person.position, eye);
-      const row = this.avatars.add(person.id, state, dt, metres);
+      this.showBeam(rig);
+      const row = (state.gone ?? 0) < 1 ? this.avatars.add(person.id, state, dt, metres) : -1;
       if (row >= 0) this.rows.set(person.id, row);
       if (!sounds) continue;
       this.liveliness(rig, person, metres);
@@ -663,10 +755,11 @@ export class Game {
     const rig = this.rigFor(ME, this.myLook);
     const flags = (body.grounded ? Flag.Grounded : 0) | (result.jetting ? Flag.Jetting : 0) | (this.buttons & Button.Focus ? Flag.Focus : 0) |
       (session.self?.protected ? Flag.Protected : 0) | (arms.reload > 0 ? Flag.Reloading : 0) | (result.depth > 0.3 ? Flag.Wet : 0);
+    const teleporting = body.hopDuration > 0;
     const sighting: Sighting = {
       id: ME, look: this.myLook, position: this.drawn, velocity: body.velocity, forward: this.facing,
-      pitch: Math.asin(Math.max(-1, Math.min(1, dot(this.aim, normalize(vec3(), body.position))))),
-      flags, weapon: armed ? weaponIndex(activeGun(arms).id) : 7, action,
+      pitch: teleporting ? phaseToPitch(hopPhase(body)) : Math.asin(Math.max(-1, Math.min(1, dot(this.aim, normalize(vec3(), body.position))))),
+      flags, weapon: armed ? weaponIndex(activeGun(arms).id) : 7, action: teleporting ? TELEPORT : action,
     };
     const state = rig.update(sighting, this.world, session.clock, this.seconds, dt, true);
     const partner = action ? [...this.seenNow.values()].find((p) => p.action === action && distance(p.position, this.drawn) < 1.6) : undefined;
@@ -676,6 +769,8 @@ export class Game {
       copy(this.facing, state.forward);
       rig.setLeads(session.id > partner.id);
     }
+    this.showBeam(rig);
+    if ((state.gone ?? 0) >= 1) return;
     this.liveliness(rig, sighting, 0.5);
     // Hide yourself when the camera is squeezed right up behind your head.
     if (distance(this.stage.camera.position, eyeOf(vec3(), this.drawn, normalize(vec3(), this.drawn))) < 0.75) return;
@@ -698,7 +793,7 @@ export class Game {
       people.push({
         id: seen.id, name: person.name, bot: person.bot, feet: seen.position,
         condition: armed && seen.weapon !== 7 ? seen.condition : null,
-        visible: !(seen.flags & Flag.Dead) && !rig?.hidden,
+        visible: !(seen.flags & Flag.Dead) && !rig?.hidden && (rig?.state.gone ?? 0) < 0.4,
       });
     }
     this.labels.update(people, this.stage.camera, this.parts.canvas.clientWidth, this.parts.canvas.clientHeight, this.seconds);
@@ -785,6 +880,7 @@ export class Game {
     switch (message.t) {
       case "chat":
         this.labels.say(message.from, message.text, this.seconds);
+        this.rigFor(message.from === session.id ? ME : message.from, session.people.get(message.from)?.look ?? 0).talkUntil = this.seconds + Math.min(4, 0.5 + message.text.length * 0.055);
         this.addLine({ kind: "say", from: message.from, text: message.text });
         if (message.from !== session.id) sound.play("chat");
         break;
@@ -883,6 +979,7 @@ export class Game {
       }
       case "joined":
         this.renumbered(message.person.id);
+        this.newcomers.add(message.person.id);
         if (!message.person.bot && message.person.id !== session.id) this.news(`${message.person.name} landed`);
         break;
       case "left": {
@@ -899,8 +996,12 @@ export class Game {
         }
         if (hud.get().ask?.from === message.id) hud.set({ ask: null });
         this.labels.remove(message.id);
+        this.newcomers.delete(message.id);
+        const rig = this.rigs.get(message.id);
+        const seen = this.seenNow.get(message.id);
         this.rigs.delete(message.id);
-        this.avatars.forget(message.id);
+        if (rig && seen && !(seen.flags & Flag.Dead)) this.vanish(message.id, rig);
+        else this.avatars.forget(message.id);
         break;
       }
       case "welcome":
@@ -948,7 +1049,7 @@ export class Game {
     const look = this.rigs.get(victim === session.id ? ME : victim)?.look;
     const place = victim === session.id ? this.drawn : this.seenNow.get(victim)?.position;
     if (place && look) {
-      this.effects.stardust(place, [SUITS[look.suit], GLOWS[look.glow]]);
+      this.effects.stardust(place, [CLOTHES[look.topColour], CLOTHES[look.bottomColour], GLOWS[look.glow]]);
       this.sound.play("death", place, victim === session.id ? 0.9 : 0.7);
     }
     if (killer === session.id) this.sound.play("kill");
@@ -973,7 +1074,7 @@ export class Game {
     const full: ChatLine = {
       key: ++this.lineKey, kind: line.kind, from: line.from, text: line.text, mine,
       name: line.from === null ? "" : line.from === session?.id ? "You" : session?.people.get(line.from)?.name ?? "Someone",
-      color: look ? cssColor(SUITS[look.suit]) : "",
+      color: look ? cssColor(CLOTHES[look.topColour]) : "",
     };
     this.hud.set({ chat: [...this.hud.get().chat, full].slice(-CHAT_KEPT) });
   }
@@ -1110,13 +1211,81 @@ export class Game {
 
   show(screen: Screen): void {
     this.hud.set({ screen });
+    if (screen !== "look") return;
+    this.spin = 0;
+    this.rigFor(ME, this.myLook).arrive(this.seconds + 0.45);
   }
 
+  /** Changes your character. The new part forms on them if they're on screen. */
   setLook(look: number, greet = false): void {
     this.myLook = look;
-    this.rigs.delete(ME);
+    this.rigs.get(ME)?.dress(look, this.seconds);
     if (greet) this.demoAction = { id: "wave", until: this.seconds + 2.2 };
   }
+
+  /**
+   * Pictures of you with every choice for one part, side by side in one canvas.
+   * The rest of the outfit is what you're wearing now.
+   */
+  pictures(part: Dressing, look: number, size: number): HTMLCanvasElement | null {
+    const { planet } = this.stage;
+    if (!planet) return null;
+    this.mirror ??= new Mirror(planet.env, this.wardrobe);
+    const now = unpackLook(look);
+    const looks = Array.from({ length: CHOICES[part] }, (_, i) => ({ ...now, [part]: i }));
+    return this.mirror.take(this.stage.renderer, looks, FRAMINGS[part], size);
+  }
+
+  coverPicture(cover: Cover): void {
+    this.cover = cover;
+  }
+
+  dressing(part: Dressing): void {
+    this.hud.set({ dressing: part });
+  }
+
+  // --- Your character's own screen: drag to turn them round, tap a part to change it ---
+
+  private turned(forward: Vec3, feet: Vec3): Vec3 {
+    const up = normalize(vec3(), feet);
+    const side = cross(vec3(), up, forward);
+    const front = scale(vec3(), forward, Math.cos(this.spin));
+    return addScaled(front, front, side, Math.sin(this.spin));
+  }
+
+  private readonly turnStart = (event: PointerEvent): void => {
+    if (this.hud.get().screen !== "look") return;
+    this.spinDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, from: this.spin, moved: false };
+  };
+
+  private readonly turnMove = (event: PointerEvent): void => {
+    const drag = this.spinDrag;
+    if (!drag || drag.id !== event.pointerId) return;
+    if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 8) drag.moved = true;
+    if (drag.moved) this.spin = drag.from + (event.clientX - drag.x) * 0.012;
+  };
+
+  private readonly turnEnd = (event: PointerEvent): void => {
+    const drag = this.spinDrag;
+    if (!drag || drag.id !== event.pointerId) return;
+    this.spinDrag = null;
+    if (drag.moved || event.type !== "pointerup" || this.hud.get().screen !== "look") return;
+    const { clientWidth, clientHeight } = this.parts.canvas;
+    const feet = this.standingSpot();
+    const up = normalize(vec3(), feet);
+    const onScreen = (height: number) => {
+      const p = addScaled(vec3(), feet, up, height);
+      const v = new Vector3(p.x, p.y, p.z).project(this.stage.camera);
+      return { x: (v.x * 0.5 + 0.5) * clientWidth, y: (0.5 - v.y * 0.5) * clientHeight };
+    };
+    const [crown, sole] = [onScreen(1.9), onScreen(0)];
+    const tall = sole.y - crown.y;
+    if (Math.abs(event.clientX - crown.x) > tall * 0.3) return;
+    const height = 1.9 * (1 - (event.clientY - crown.y) / tall);
+    if (height > 2.1 || height < -0.1) return;
+    this.tick();
+    this.dressing(height > 1.56 ? "head" : height > 1.27 ? "face" : height > 0.8 ? "top" : "bottom");
+  };
 
   /** Shows a planet from space, on the galaxy and Mixer screens. */
   preview(spec: PlanetSpec, atOnce = false): void {
@@ -1164,10 +1333,13 @@ export class Game {
 
   /** Back to space. */
   leave(to: Screen = "galaxy"): void {
+    const me = this.landed && !this.session?.dead ? this.rigs.get(ME) : undefined;
     this.session?.close();
     this.session = null;
     this.controls.setEnabled(false);
     this.forgetPeople();
+    // The camera pulls away as you come apart below it.
+    if (me) this.vanish(ME, me);
     this.landed = false;
     this.away = 0;
     this.hud.set({ screen: to, status: null, menuOpen: false, typing: false, actionsOpen: false, person: null, ask: null, showScores: false });

@@ -6,7 +6,7 @@ import type { WeaponId } from "../sim/weapons";
 /** Messages that happen now and then, sent as JSON. Constant traffic is in codec.ts. */
 
 /** Raised whenever browser and server must update together. */
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 export const MAX_CHAT_LENGTH = 160;
 export const MAX_NAME_LENGTH = 16;
 export const MAX_MESSAGE_LENGTH = 1000;
@@ -23,6 +23,8 @@ export type ClientMessage =
   | { t: "hop"; target: number }
   | { t: "block"; target: number; on: boolean }
   | { t: "report"; target: number; reason: ReportReason }
+  /** Going on purpose, so nobody holds the place. */
+  | { t: "leave" }
   | { t: "ping"; at: number };
 
 export interface Person {
@@ -111,6 +113,8 @@ export function parseClientMessage(text: string): ClientMessage | null {
       return isId(m.target) && REPORT_REASONS.includes(m.reason as ReportReason)
         ? { t: "report", target: m.target, reason: m.reason as ReportReason }
         : null;
+    case "leave":
+      return { t: "leave" };
     case "ping":
       return typeof m.at === "number" && Number.isFinite(m.at) ? { t: "ping", at: m.at } : null;
     default:

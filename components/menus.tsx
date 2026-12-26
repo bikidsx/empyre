@@ -1,16 +1,19 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { GLOWS, HAIRS, SKINS, SUITS } from "@/game/render/palette-choices";
+import type { Game } from "@/game/client/game";
+import type { Dressing } from "@/game/client/hud";
+import { CLOTHES, GLOWS, HAIRS, SKINS } from "@/game/render/palette-choices";
 import { customPlanet, OFFICIAL_PLANETS, type PlanetSpec } from "@/shared/planet/catalog";
 import { dialWord, LAWS, nextOption, type DialId, type Law } from "@/shared/planet/dials";
 import { deriveEnvironment } from "@/shared/planet/environment";
 import { randomRecipe, type Recipe } from "@/shared/planet/recipe";
-import { HAIR_NAMES, packLook, randomLook, unpackLook, type Look } from "@/shared/sim/look";
+import { BOTTOM_NAMES, FACE_NAMES, HEAD_NAMES, packLook, randomLook, TOP_NAMES, unpackLook, type Look } from "@/shared/sim/look";
 import { ArrowIcon } from "./icons";
 import { PREVIEW } from "./navigation";
 import type { PlanetCount } from "./server";
 import { Button, IconButton, Panel } from "./ui";
+import { useStore } from "./use-store";
 
 /** Bottom sheet on a phone, a slab in the corner on a wide screen. */
 const SHEET = "absolute inset-x-0 bottom-0 max-h-[62dvh] rounded-t-[1.75rem] p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))]";
@@ -34,72 +37,168 @@ export function Title({ adult, onPlay }: { adult: boolean; onPlay: () => void })
 
 // --- Character ---
 
-type Trait = keyof Look;
-const TRAITS: { id: Trait; label: string }[] = [
-  { id: "hair", label: "Hair" }, { id: "hairColour", label: "Hair colour" }, { id: "skin", label: "Skin" },
-  { id: "suit", label: "Suit" }, { id: "glow", label: "Lights" },
+interface Swatches {
+  trait: keyof Look;
+  label: string;
+  list: readonly { name: string; css: string }[];
+}
+const PARTS: { id: Dressing; label: string; names: readonly string[]; colours: Swatches[] }[] = [
+  { id: "head", label: "Head", names: HEAD_NAMES, colours: [{ trait: "hairColour", label: "Hair", list: HAIRS }] },
+  { id: "face", label: "Face", names: FACE_NAMES, colours: [{ trait: "skin", label: "Skin", list: SKINS }] },
+  { id: "top", label: "Top", names: TOP_NAMES, colours: [{ trait: "topColour", label: "Colour", list: CLOTHES }, { trait: "glow", label: "Lights", list: GLOWS }] },
+  { id: "bottom", label: "Bottom", names: BOTTOM_NAMES, colours: [{ trait: "bottomColour", label: "Colour", list: CLOTHES }] },
 ];
-const COLOURS: Partial<Record<Trait, readonly { name: string; css: string }[]>> = { skin: SKINS, suit: SUITS, hairColour: HAIRS, glow: GLOWS };
+/** Pixels across one picture, enough for a sharp phone screen. */
+const PICTURE = 176;
 
-export function Character({ name, look, error, onName, onLook, onDone }: {
-  name: string; look: number; error: string | null;
-  onName: (name: string) => void; onLook: (look: number) => void; onDone: () => void;
+/**
+ * Pictures of you in every version of one part, side by side in one image.
+ *
+ * Shown as plain backgrounds, on purpose. Canvases or fades inside a tile that
+ * clips its corners, inside a panel that scrolls, made Chromium stop showing the
+ * 3D picture behind it on small phones.
+ */
+function usePictures(game: Game, part: Dressing, look: number): string | null {
+  const [pictures, setPictures] = useState<{ part: Dressing; url: string } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    let url = "";
+    // After the tab has changed on screen, because the first pictures of a part take a moment.
+    const frame = requestAnimationFrame(() => {
+      game.pictures(part, look, PICTURE)?.toBlob((blob) => {
+        if (cancelled || !blob) return;
+        url = URL.createObjectURL(blob);
+        const image = new Image();
+        image.src = url;
+        // Swap only once it's ready, so the tiles never blink.
+        void image.decode().catch(() => {}).then(() => !cancelled && setPictures({ part, url }));
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+      if (url) setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+  }, [game, part, look]);
+  return pictures?.part === part ? pictures.url : null;
+}
+
+/** Every head, face, top or bottom, pictured on you. */
+function Choices({ game, part, names, look, onPick }: {
+  game: Game; part: Dressing; names: readonly string[]; look: Look; onPick: (index: number) => void;
 }) {
-  const [trait, setTrait] = useState<Trait>("hair");
+  const row = useRef<HTMLDivElement>(null);
+  // The pictures only change when something else you're wearing does.
+  const pictures = usePictures(game, part, packLook({ ...look, [part]: 0 }));
+  useEffect(() => {
+    // Only the strip may move. scrollIntoView would drag the whole page along with it.
+    const strip = row.current;
+    const chosen = strip?.querySelector<HTMLElement>("[aria-pressed=true]");
+    if (strip && chosen) strip.scrollLeft = chosen.offsetLeft - strip.offsetLeft - (strip.clientWidth - chosen.offsetWidth) / 2;
+  }, [part]);
+  return (
+    <div
+      ref={row} role="group" aria-label={part}
+      className="-mx-6 mt-1 flex snap-x scroll-px-6 gap-2 overflow-x-auto px-6 pb-1 [scrollbar-width:none] wide:mx-0 wide:grid wide:grid-cols-4 wide:overflow-visible wide:px-0 short:-mx-2 short:flex short:overflow-x-auto short:px-2"
+    >
+      {names.map((name, i) => {
+        const chosen = look[part] === i;
+        return (
+          <button
+            key={name} type="button" aria-pressed={chosen} aria-label={name} title={name} onClick={() => onPick(i)}
+            className={`aspect-square w-[5.25rem] shrink-0 snap-start rounded-2xl transition-[background-color,transform] duration-200 ease-settle active:scale-95 wide:w-auto short:w-[4.5rem] ${chosen ? "bg-ink" : "bg-ink/8 hover:bg-ink/14"}`}
+          >
+            {pictures && (
+              <span
+                className="block size-full rounded-2xl bg-no-repeat" aria-hidden="true"
+                style={{ backgroundImage: `url(${pictures})`, backgroundSize: `${names.length * 100}% 100%`, backgroundPosition: `${(i / (names.length - 1)) * 100}% 0` }}
+              />
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export function Character({ game, name, look, error, onName, onLook, onDone }: {
+  game: Game; name: string; look: number; error: string | null;
+  onName: (name: string) => void; onLook: (look: number, greet?: boolean) => void; onDone: () => void;
+}) {
+  const dressing = useStore(game.hud, (s) => s.dressing);
   const field = useRef<HTMLInputElement>(null);
   const ids = { name: useId(), error: useId() };
   const current = unpackLook(look);
-  const colours = COLOURS[trait];
+  const part = PARTS.find((p) => p.id === dressing)!;
+  const change = (trait: keyof Look, value: number) => onLook(packLook({ ...current, [trait]: value }));
   useEffect(() => {
     if (error) field.current?.focus();
   }, [error]);
+  // Tell the camera how much of the picture this panel covers, so you're always in the part that's left.
+  const content = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const panel = content.current?.parentElement;
+    if (!panel) return;
+    const measure = () => {
+      const beside = panel.offsetHeight > innerHeight * 0.95;
+      game.coverPicture(beside ? { right: panel.offsetWidth / innerWidth, bottom: 0 } : { right: 0, bottom: panel.offsetHeight / innerHeight });
+    };
+    const watch = new ResizeObserver(measure);
+    watch.observe(panel);
+    addEventListener("resize", measure);
+    measure();
+    return () => {
+      watch.disconnect();
+      removeEventListener("resize", measure);
+    };
+  }, [game]);
 
   return (
-    <Panel label="Your character" className={`${SHEET} wide:inset-y-0 wide:right-0 wide:left-auto wide:flex wide:max-h-none wide:w-[27rem] wide:flex-col wide:justify-center wide:rounded-none wide:p-10`}>
+    <Panel label="Your character" className={`${SHEET} wide:inset-y-0 wide:right-0 wide:left-auto wide:flex wide:max-h-none wide:w-[27rem] wide:flex-col wide:justify-center wide:rounded-none wide:p-10 short:p-6`}>
       {/* Not a form: some embedded pages block submitting them. */}
-      <div>
-        <label htmlFor={ids.name} className="font-semibold text-ink-soft">Your name</label>
+      <div ref={content}>
+        <label htmlFor={ids.name} className="font-semibold text-ink-soft short:sr-only">Your name</label>
         <input
           ref={field} id={ids.name} value={name} maxLength={16} autoComplete="nickname" spellCheck={false} enterKeyHint="done"
           aria-invalid={error ? true : undefined} aria-describedby={error ? ids.error : undefined}
           onChange={(event) => onName(event.target.value)}
           onKeyDown={(event) => event.key === "Enter" && !event.nativeEvent.isComposing && onDone()}
-          className="poster mt-1 block w-full bg-transparent pt-1 pb-2 text-[clamp(2.25rem,10vw,3rem)] caret-flare shadow-[inset_0_-3px_0_rgb(23_18_15/0.12)] outline-none transition-shadow placeholder:text-ink/25 focus-visible:shadow-[inset_0_-3px_0_var(--color-flare)]"
+          className="poster mt-1 block w-full bg-transparent pt-1 pb-2 text-[clamp(1.875rem,min(9vw,5.4dvh),3rem)] caret-flare shadow-[inset_0_-3px_0_rgb(23_18_15/0.12)] outline-none transition-shadow placeholder:text-ink/25 focus-visible:shadow-[inset_0_-3px_0_var(--color-flare)]"
           placeholder="Name"
         />
         {error && <p id={ids.error} role="alert" className="mt-1 font-medium text-flare">{error}</p>}
 
-        <div role="tablist" aria-label="What to change" className="-mx-[min(0.5rem,1.6vw)] mt-4 flex flex-wrap short:mt-2">
-          {TRAITS.map(({ id, label }) => (
-            <button
-              key={id} type="button" role="tab" aria-selected={trait === id} onClick={() => setTrait(id)}
-              className={`min-h-11 px-[min(0.5rem,1.6vw)] text-[clamp(0.9375rem,4.4vw,1.0625rem)] font-semibold transition-colors ${trait === id ? "text-ink" : "text-ink-soft/75 hover:text-ink"}`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        <div role="group" aria-label={TRAITS.find((t) => t.id === trait)!.label} className="mt-1 grid grid-cols-8 gap-2 wide:grid-cols-4 wide:gap-3">
-          {Array.from({ length: 8 }, (_, i) => {
-            const chosen = current[trait] === i;
-            const pick = () => onLook(packLook({ ...current, [trait]: i }));
-            return colours ? (
+        <div className="mt-3 flex items-center gap-3 short:mt-1">
+          <div role="tablist" aria-label="What to change" className="-ml-[min(0.5rem,1.6vw)] flex">
+            {PARTS.map(({ id, label }) => (
               <button
-                key={i} type="button" aria-pressed={chosen} aria-label={colours[i].name} onClick={pick} style={{ background: colours[i].css }}
-                className={`aspect-square transition-[border-radius,transform] duration-200 ease-settle active:scale-95 wide:aspect-[1.35] ${chosen ? "scale-[0.86] rounded-full" : "rounded-xl"}`}
-              />
-            ) : (
-              <button
-                key={i} type="button" aria-pressed={chosen} onClick={pick}
-                className={`col-span-2 min-h-11 rounded-xl px-0.5 text-[clamp(0.8125rem,3.9vw,0.9375rem)] font-semibold transition-colors wide:col-span-1 ${chosen ? "bg-ink text-paper" : "bg-ink/8 hover:bg-ink/14"}`}
+                key={id} type="button" role="tab" aria-selected={dressing === id} onClick={() => game.dressing(id)}
+                className={`min-h-11 px-[min(0.5rem,1.6vw)] text-[clamp(0.9375rem,4.4vw,1.0625rem)] font-semibold transition-colors ${dressing === id ? "text-ink" : "text-ink-soft/75 hover:text-ink"}`}
               >
-                {HAIR_NAMES[i]}
+                {label}
               </button>
-            );
-          })}
+            ))}
+          </div>
+          <p className="ml-auto truncate text-[clamp(0.875rem,4vw,1rem)] text-ink-soft" role="status">{part.names[current[dressing]]}</p>
         </div>
-        <div className="mt-6 flex gap-3 tall:[&>button]:px-4 short:mt-4">
-          <Button tone="quiet" onClick={() => onLook(packLook(randomLook(Math.random)))}>Shuffle</Button>
+        <Choices game={game} part={dressing} names={part.names} look={current} onPick={(i) => change(dressing, i)} />
+
+        {part.colours.map(({ trait, label, list }) => (
+          <div key={trait} className="mt-3 flex items-center gap-3 short:mt-2">
+            <span className="w-13 shrink-0 text-[0.9375rem] font-semibold text-ink-soft">{label}</span>
+            <div role="group" aria-label={label} className="grid max-w-[21rem] flex-1 grid-cols-8 gap-1.5">
+              {list.map((colour, i) => (
+                <button
+                  key={colour.name} type="button" aria-pressed={current[trait] === i} aria-label={colour.name} title={colour.name}
+                  onClick={() => change(trait, i)} style={{ background: colour.css }}
+                  className={`aspect-square transition-[border-radius,transform] duration-200 ease-settle active:scale-95 ${current[trait] === i ? "scale-[0.86] rounded-full" : "rounded-[0.625rem]"}`}
+                />
+              ))}
+            </div>
+          </div>
+        ))}
+        <div className="mt-5 flex gap-3 tall:[&>button]:px-4 short:mt-3">
+          <Button tone="quiet" onClick={() => onLook(packLook(randomLook(Math.random)), true)}>Shuffle</Button>
           <Button className="flex-1" onClick={onDone}>Choose a planet</Button>
         </div>
       </div>

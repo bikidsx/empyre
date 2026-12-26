@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { ACTION_IDS } from "../../shared/sim/actions";
 import {
-  ANKLE, Bone, BONES, FOREARM, POSE_FLOATS, Poser, restingInput, SHIN, strideLength, THIGH, UPPER_ARM, type PoseInput,
+  ANKLE, Bone, BONES, EYE_Y, FOREARM, POSE_FLOATS, Poser, restingInput, SHIN, strideLength, THIGH, UPPER_ARM, type PoseInput,
 } from "./avatar-pose";
 
 function pose(input: Partial<PoseInput>, seconds = 1): Float32Array {
@@ -33,6 +33,8 @@ describe("poses", () => {
       const p = pose(input, 0.5);
       for (const n of p) expect(Number.isFinite(n)).toBe(true);
       for (let bone = 0; bone < BONES; bone++) {
+        // These two squash on purpose.
+        if (bone === Bone.Eyes || bone === Bone.Mouth) continue;
         const origin = at(p, bone);
         for (const axis of [[1, 0, 0], [0, 1, 0], [0, 0, 1]]) {
           expect(gap(at(p, bone, axis[0], axis[1], axis[2]), origin)).toBeCloseTo(1, 4);
@@ -106,6 +108,41 @@ describe("poses", () => {
     const after = at(out, Bone.ForearmR, 0, -FOREARM, 0);
     expect(gap(before, after)).toBeGreaterThan(0.02);
     expect(gap(before, after)).toBeLessThan(0.45);
+  });
+
+  /** How tall something on a face bone is, compared with its full size. */
+  const openness = (p: Float32Array, bone: number) => gap(at(p, bone, 0, 1, 0), at(p, bone));
+
+  test("people blink now and then, but mostly have their eyes open", () => {
+    let shut = 0;
+    let blinks = 0;
+    let was = false;
+    for (let i = 0; i < 60 * 60; i++) {
+      const now = openness(pose({ time: i / 60 }, 0.01), Bone.Eyes) < 0.4;
+      if (now) shut++;
+      if (now && !was) blinks++;
+      was = now;
+    }
+    expect(blinks).toBeGreaterThan(10);
+    expect(blinks).toBeLessThan(40);
+    expect(shut / 3600).toBeLessThan(0.05);
+  });
+
+  test("mouths move only when talking or laughing, and eyes close for a kiss", () => {
+    const mouth = (input: Partial<PoseInput>) => Array.from({ length: 30 }, (_, i) => openness(pose({ ...input, time: 1 + i / 30 }), Bone.Mouth));
+    expect(Math.max(...mouth({}))).toBe(0);
+    const words = mouth({ talking: true });
+    expect(Math.max(...words) - Math.min(...words)).toBeGreaterThan(0.5);
+    expect(Math.min(...mouth({ action: "laugh", actionTime: 1 }))).toBeGreaterThan(0.3);
+    expect(openness(pose({ action: "kiss", actionTime: 1.2 }), Bone.Eyes)).toBeLessThan(0.2);
+  });
+
+  test("the eyes close towards their own line, not the neck", () => {
+    const open = at(pose({ time: 1 }), Bone.Eyes, 0, EYE_Y, 0.2);
+    const shut = at(pose({ time: 1, action: "laugh", actionTime: 1 }), Bone.Eyes, 0, EYE_Y, 0.2);
+    const head = at(pose({ time: 1, action: "laugh", actionTime: 1 }), Bone.Head, 0, EYE_Y, 0.2);
+    expect(gap(shut, head)).toBeLessThan(1e-5);
+    expect(open[1]).toBeGreaterThan(1);
   });
 
   test("sitting lowers the body, and a wave lifts the right hand overhead", () => {

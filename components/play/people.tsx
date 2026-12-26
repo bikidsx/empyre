@@ -74,9 +74,9 @@ function Card({ game, person }: { game: Game; person: NonNullable<ReturnType<Gam
                 ))}
               </div>
               <p className="mt-2 text-[0.9375rem] text-ink-soft">
-                {close ? "They’ll be asked before a high five, hug or kiss." : canFly ? "You’re too far apart for these. Fly over first." : "Walk up to them first."}
+                {close ? "They’ll be asked before a high five, hug or kiss." : canFly ? "You’re too far apart for these. Teleport over first." : "Walk up to them first."}
               </p>
-              {canFly && !close && <Button wide className="mt-3" onClick={then(() => game.flyTo(id))}>Fly to {name}</Button>}
+              {canFly && !close && <Button wide className="mt-3" onClick={then(() => game.flyTo(id))}>Teleport to {name}</Button>}
             </>
           )}
           {!bot && (

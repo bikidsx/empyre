@@ -31,6 +31,8 @@ Open http://localhost:3000. That one command runs the website and the game serve
 - **The Mixer:** 12 dials written as a sentence. Every planet you make has its own link, with no database behind it: the code in the link *is* the planet
 - **A sun that really moves:** half of every planet is dark, and you can outrun the sunset. Seas freeze on the night side and melt at sunrise
 - **Six guns,** including the orbiting Comet
+- **Your character:** 12 heads, 8 faces, 8 tops and 8 bottoms, each with its own colours. Every choice is pictured on you
+- **Teleporting:** people break into shards of light to land, leave, respawn or join someone, and everyone sees it
 - **People:** 50 on a planet at most, then you wait in orbit. Chat, wave, dance, hug, kiss, high-five and slap. Close actions need a yes
 - **Safety:** 18+ confirmation, chat filter, links and phone numbers removed, block, report (even after they've left), automatic mute after several reports
 - **Practice mode:** the same game against bots, running entirely in your browser

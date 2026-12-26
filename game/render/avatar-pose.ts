@@ -12,8 +12,10 @@ import { clamp, mix, smoothstep } from "../../shared/math/vec3";
 export const Bone = {
   Hips: 0, Chest: 1, Head: 2, ArmR: 3, ForearmR: 4, ArmL: 5, ForearmL: 6,
   ThighR: 7, ShinR: 8, ThighL: 9, ShinL: 10, FootR: 11, FootL: 12, Gun: 13,
+  /** Both move with the head. The eyes squash to blink, and the mouth opens to talk. */
+  Eyes: 14, Mouth: 15,
 } as const;
-export const BONES = 14;
+export const BONES = 16;
 /** Three rows of four numbers for each bone. */
 export const POSE_FLOATS = BONES * 12;
 
@@ -57,12 +59,44 @@ export interface PoseInput {
   actionTime: number;
   /** For shared actions: true for the taller role, so arms don't overlap. */
   leads: boolean;
+  /** Saying something, so the mouth moves. */
+  talking: boolean;
+  /** 0 to 1. Screws the eyes shut. */
+  wince: number;
 }
 
 export const restingInput = (): PoseInput => ({
   time: 0, stride: 0, speed: 0, travelZ: 1, travelX: 0, grounded: true, rising: 0, jetting: false, wet: false,
   weapon: 7, pitch: 0, focus: false, reloading: false, recoil: 0, action: "none", actionTime: 0, leads: true,
+  talking: false, wince: 0,
 });
+
+/** Heights on the head bone, where the eyes and mouth close to. */
+export const EYE_Y = 0.24;
+export const MOUTH_Y = 0.128;
+
+/** How open the eyes are, 0 to 1. People blink every few seconds, each in their own time. */
+function eyesOpen({ time, action, actionTime, wince }: PoseInput): number {
+  if (action === "kiss" && actionTime > 0.5 && actionTime < 2.2) return 0.08;
+  if (action === "hug" && actionTime > 0.3 && actionTime < 2.7) return 0.08;
+  if (action === "laugh") return 0.16;
+  const beat = time * 0.31;
+  const turn = Math.floor(beat);
+  // A different moment each time round, and now and then a double blink.
+  const at = 0.15 + 0.6 * Math.abs(Math.sin(turn * 12.9898) * 0.5 + 0.5);
+  const since = (beat - turn - at) / 0.31;
+  const blink = (t: number) => (t > 0 && t < 0.15 ? Math.abs(t / 0.075 - 1) : 1);
+  const open = Math.min(blink(since), turn % 4 === 0 ? blink(since - 0.24) : 1);
+  return Math.max(0.08, Math.min(open, 1 - wince * 0.9));
+}
+
+/** How open the mouth is, 0 to 1. */
+function mouthOpen({ time, action, actionTime, talking }: PoseInput): number {
+  if (action === "laugh") return 0.55 + 0.45 * Math.abs(Math.sin(actionTime * 11));
+  if (action === "slapped" && actionTime < 0.7) return 0.8;
+  if (!talking) return 0;
+  return Math.max(0, 0.45 + 0.4 * Math.sin(time * 17) + 0.3 * Math.sin(time * 29 + 1.3));
+}
 
 /** Where the body wants to be. Angles are [pitch forward, turn left, tilt]. */
 interface Targets {
@@ -240,6 +274,19 @@ function act(t: Targets, input: PoseInput): void {
       t.handL = [0.12, 0.94, 0.26];
       break;
     }
+    case "teleport": {
+      // Lifted by the chest, arms drifting out.
+      const rise = smoothstep(0, 0.4, s);
+      t.hips[1] += 0.1 * rise;
+      t.chest = [-0.14 * rise, 0, 0];
+      t.head = [-0.3 * rise, 0, 0];
+      t.handR = [-0.44, 0.78 + 0.12 * rise, 0.02];
+      t.handL = [0.44, 0.78 + 0.12 * rise, 0.02];
+      t.footR = [-HIP_WIDTH, 0.08 * rise, -0.03];
+      t.footL = [HIP_WIDTH, 0.05 * rise, 0.02];
+      t.footPitchR = t.footPitchL = 0.5 * rise;
+      break;
+    }
     case "sit":
       t.hips = [0, 0.4 * settle + HIP_HEIGHT * (1 - settle), -0.08];
       t.chest = [-0.06, Math.sin(time * 0.5) * 0.05, 0];
@@ -351,6 +398,8 @@ export class Poser {
     }
     this.fresh = false;
     solve(now, out, at);
+    squash(out, at, Bone.Eyes, EYE_Y, eyesOpen(input));
+    squash(out, at, Bone.Mouth, MOUTH_Y, mouthOpen(input));
   }
 
   reset(): void {
@@ -371,6 +420,16 @@ function flatten(out: Float64Array, t: Targets): void {
   out[25] = t.footPitchL;
   out.set(t.gun, 26);
   out.set(t.gunTurn, 29);
+}
+
+/** Copies the head bone, flattened towards one height. */
+function squash(out: Float32Array, at: number, bone: number, height: number, open: number): void {
+  const to = at + bone * 12;
+  out.copyWithin(to, at + Bone.Head * 12, at + Bone.Head * 12 + 12);
+  for (let row = to; row < to + 12; row += 4) {
+    out[row + 3] += out[row + 1] * height * (1 - open);
+    out[row + 1] *= open;
+  }
 }
 
 /** A 3×4 matrix stored row by row, in a plain array. */

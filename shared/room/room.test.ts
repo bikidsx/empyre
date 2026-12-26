@@ -138,6 +138,28 @@ describe("arriving", () => {
     expect(t.room.residents.get(r.id)).toBe(r);
   });
 
+  test("leaving on purpose frees your place at once, and everyone hears", () => {
+    const t = new TestRoom(testSpec({}, "warzone"));
+    const crowd = Array.from({ length: t.room.spec.capacity }, (_, i) => t.join(`Person ${i}`));
+    const ada = t.join("Ada");
+    expect(ada.last("orbit")?.place).toBe(1);
+    const { id } = crowd[0].last("welcome")!;
+    t.say(crowd[0], { t: "leave" });
+    expect(ada.last("welcome")).toBeDefined();
+    expect(crowd[1].all("left").map((m) => m.id)).toContain(id);
+    // The connection closing afterwards changes nothing.
+    t.room.drop(crowd[0]);
+    expect(t.room.people).toBe(t.room.spec.capacity);
+  });
+
+  test("leaving the queue on purpose moves everyone up", () => {
+    const t = new TestRoom(testSpec({}, "warzone"));
+    for (let i = 0; i < t.room.spec.capacity; i++) t.join(`Person ${i}`);
+    const [ada, bo] = [t.join("Ada"), t.join("Bo")];
+    t.say(ada, { t: "leave" });
+    expect(bo.last("orbit")?.place).toBe(1);
+  });
+
   test("opening a second tab moves you there and closes the first", () => {
     const t = new TestRoom(haven);
     const first = t.join("Ada");

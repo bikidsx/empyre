@@ -17,7 +17,7 @@ export interface ActionDef {
 
 /** Order matters: the position is sent over the network. 0 means no action. */
 export const ACTION_IDS = [
-  "none", "wave", "dance", "salute", "laugh", "sit", "high-five", "hug", "kiss", "slap", "slapped",
+  "none", "wave", "dance", "salute", "laugh", "sit", "high-five", "hug", "kiss", "slap", "slapped", "teleport",
 ] as const;
 export type ActionId = (typeof ACTION_IDS)[number];
 
